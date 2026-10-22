@@ -1,27 +1,33 @@
 import { useEffect, useState } from "react";
 import { api } from "../services/api.js";
 
-// ─── Submit Form Modal ─────────────────────────────────────────────────────
+// ─── 7-Criterion Standards-Based Rubric ───────────────────────────────────────
 const CRITERIA = [
-  { name: "Functionality", weight: "30%", icon: "⚡", active: true },
-  { name: "Code Quality", weight: "15%", icon: "🔍", active: true },
-  { name: "Performance", weight: "10%", icon: "🚀" },
-  { name: "Database Design", weight: "10%", icon: "🗃️" },
-  { name: "Documentation", weight: "10%", icon: "📄" },
-  { name: "Innovation", weight: "10%", icon: "💡" },
-  { name: "Security", weight: "5%", icon: "🔒" },
-  { name: "UI/UX", weight: "5%", icon: "🎨" },
-  { name: "Presentation", weight: "5%", icon: "🎤" },
+  { name: "Functional Correctness & Feature Completion", weight: "35%", icon: "⚡", active: true },
+  { name: "Build & Execution", weight: "15%", icon: "🛠️", active: true },
+  { name: "Reliability & Testing", weight: "15%", icon: "🧪", active: true },
+  { name: "Performance & Resource Use", weight: "10%", icon: "🚀", active: true },
+  { name: "Security & Vulnerability Analysis", weight: "10%", icon: "🛡️", active: true },
+  { name: "Code Quality & Maintainability", weight: "10%", icon: "🔍", active: true },
+  { name: "Documentation & Setup", weight: "5%", icon: "📚", active: true },
 ];
 
 function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }) {
+  const [tab, setTab] = useState("zip"); // "zip" | "github"
   const [file, setFile] = useState(null);
+  const [githubUrl, setGithubUrl] = useState("");
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!file) return;
-    onSubmit(file);
+    if (tab === "zip" && !file) return;
+    if (tab === "github" && !githubUrl.trim()) return;
+    onSubmit({ file: tab === "zip" ? file : null, githubUrl: tab === "github" ? githubUrl.trim() : null });
   };
+
+  const status = result?.submission_status || (submitting ? "PREPARING_ARTIFACT" : null);
+  const isEvaluating = status && !["COMPLETED", "FAILED", "TIMEOUT", "EVALUATION_FAILED", "EVALUATED"].includes(status);
+  const isFailed = status === "FAILED" || status === "TIMEOUT" || status === "EVALUATION_FAILED";
+  const isCompleted = status === "COMPLETED" || status === "EVALUATED";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
@@ -52,14 +58,14 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
             </div>
             <div>
               <p className="text-xs text-slate-400">Status</p>
-              <p className="font-medium text-slate-700">{hackathon?.submission_status || "Not submitted"}</p>
+              <p className="font-medium text-slate-700">{status || hackathon?.submission_status || "Not submitted"}</p>
             </div>
           </div>
         </div>
 
         {/* Evaluation Criteria */}
         <div className="px-6 py-4 border-b border-slate-100">
-          <p className="text-xs font-semibold text-slate-600 uppercase tracking-wide mb-3">Evaluation Criteria</p>
+          <p className="text-xs font-semibold text-slate-600 uppercase tracking-wide mb-3">Evaluation Criteria (100% Automated)</p>
           <div className="space-y-2">
             {CRITERIA.map((c) => (
               <div key={c.name} className="flex items-center justify-between text-xs">
@@ -76,42 +82,82 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
           </div>
         </div>
 
-        {/* Upload form */}
-        {!result ? (
+        {/* Upload form / In-Progress / Result */}
+        {!result || (!isCompleted && !isFailed && !isEvaluating) ? (
           <form onSubmit={handleSubmit} className="px-6 py-5">
-            <p className="text-sm font-medium text-slate-700 mb-3">Upload your project ZIP file</p>
-            <div
-              className={`border-2 border-dashed rounded-xl p-6 text-center transition-colors ${
-                file ? "border-green-300 bg-green-50" : "border-slate-200 hover:border-indigo-300 hover:bg-indigo-50"
-              }`}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) setFile(f); }}
-            >
-              {file ? (
-                <div>
-                  <p className="text-2xl mb-2">✅</p>
-                  <p className="font-medium text-green-700 text-sm">{file.name}</p>
-                  <p className="text-xs text-green-600 mt-1">{(file.size / 1024 / 1024).toFixed(2)} MB</p>
-                  <button type="button" onClick={() => setFile(null)} className="mt-2 text-xs text-red-500 hover:underline">Remove</button>
-                </div>
-              ) : (
-                <div>
-                  <p className="text-3xl mb-2">📦</p>
-                  <p className="text-sm text-slate-600">Drag & drop your ZIP here</p>
-                  <p className="text-xs text-slate-400 mt-1">or</p>
-                  <label className="mt-2 inline-block cursor-pointer text-indigo-600 font-medium text-sm hover:underline">
-                    Browse file
-                    <input
-                      type="file"
-                      accept=".zip,application/zip"
-                      className="hidden"
-                      onChange={(e) => setFile(e.target.files[0])}
-                    />
-                  </label>
-                  <p className="text-xs text-slate-400 mt-2">ZIP only, max 50 MB</p>
-                </div>
-              )}
+            {/* Format Selector Tabs */}
+            <div className="flex rounded-lg bg-slate-100 p-1 mb-4 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => setTab("zip")}
+                className={`flex-1 py-1.5 rounded-md transition-all ${
+                  tab === "zip" ? "bg-white text-indigo-600 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                📦 Upload ZIP Archive
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("github")}
+                className={`flex-1 py-1.5 rounded-md transition-all ${
+                  tab === "github" ? "bg-white text-indigo-600 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                🐙 GitHub Repository
+              </button>
             </div>
+
+            {tab === "zip" ? (
+              <div>
+                <p className="text-sm font-medium text-slate-700 mb-3">Upload your project ZIP archive</p>
+                <div
+                  className={`border-2 border-dashed rounded-xl p-6 text-center transition-colors ${
+                    file ? "border-green-300 bg-green-50" : "border-slate-200 hover:border-indigo-300 hover:bg-indigo-50"
+                  }`}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) setFile(f); }}
+                >
+                  {file ? (
+                    <div>
+                      <p className="text-2xl mb-2">✅</p>
+                      <p className="font-medium text-green-700 text-sm">{file.name}</p>
+                      <p className="text-xs text-green-600 mt-1">{(file.size / 1024 / 1024).toFixed(2)} MB</p>
+                      <button type="button" onClick={() => setFile(null)} className="mt-2 text-xs text-red-500 hover:underline">Remove</button>
+                    </div>
+                  ) : (
+                    <div>
+                      <p className="text-3xl mb-2">📦</p>
+                      <p className="text-sm text-slate-600">Drag & drop your ZIP here</p>
+                      <p className="text-xs text-slate-400 mt-1">or</p>
+                      <label className="mt-2 inline-block cursor-pointer text-indigo-600 font-medium text-sm hover:underline">
+                        Browse file
+                        <input
+                          type="file"
+                          accept=".zip,application/zip"
+                          className="hidden"
+                          onChange={(e) => setFile(e.target.files[0])}
+                        />
+                      </label>
+                      <p className="text-xs text-slate-400 mt-2">ZIP only, max 500 MB</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div>
+                <p className="text-sm font-medium text-slate-700 mb-2">Enter public GitHub Repository URL</p>
+                <input
+                  type="url"
+                  placeholder="https://github.com/username/project-repo"
+                  value={githubUrl}
+                  onChange={(e) => setGithubUrl(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 font-mono text-xs"
+                />
+                <p className="text-xs text-slate-400 mt-2">
+                  The evaluator clones revision with immutable commit SHA capture and isolated extraction.
+                </p>
+              </div>
+            )}
 
             {error && (
               <div className="mt-3 bg-red-50 border border-red-200 text-red-700 px-4 py-2 rounded-lg text-xs">{error}</div>
@@ -119,32 +165,65 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
 
             <button
               type="submit"
-              disabled={!file || submitting}
+              disabled={(tab === "zip" && !file) || (tab === "github" && !githubUrl.trim()) || submitting}
               className="mt-4 w-full bg-indigo-600 text-white py-3 rounded-xl font-semibold text-sm hover:bg-indigo-700 transition-colors disabled:opacity-50"
             >
-              {submitting ? "⏳ Submitting & Evaluating..." : "🚀 Submit Project"}
+              {submitting ? "⏳ Enqueueing Submission..." : "🚀 Submit Project"}
             </button>
           </form>
+        ) : isEvaluating ? (
+          /* Evaluating State */
+          <div className="px-6 py-10 text-center">
+            <div className="animate-spin w-10 h-10 border-3 border-indigo-200 border-t-indigo-600 rounded-full mx-auto mb-4" />
+            <h3 className="font-bold text-slate-800 text-base">Evaluating Submitted Project</h3>
+            <p className="text-xs text-indigo-600 font-medium mt-1">
+              Current Stage: <span className="font-mono">{status}</span>
+            </p>
+            <p className="text-xs text-slate-400 mt-3 max-w-xs mx-auto">
+              Extracting artifact into isolated workspace, detecting project root, and performing multi-criteria automated evaluation...
+            </p>
+          </div>
+        ) : isFailed ? (
+          /* Evaluation Failed */
+          <div className="px-6 py-6">
+            <div className="text-center mb-4">
+              <p className="text-3xl mb-2">⚠️</p>
+              <h3 className="font-bold text-red-700 text-base">Evaluation Failed</h3>
+              <p className="text-xs text-slate-500 mt-1">An issue occurred while processing the submission</p>
+            </div>
+            <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-xs leading-relaxed font-mono">
+              {result.error_message || error || "Evaluation encountered an unrecoverable error."}
+            </div>
+            <button
+              onClick={onClose}
+              className="mt-5 w-full bg-slate-900 text-white py-2.5 rounded-xl font-medium text-sm hover:bg-slate-800 transition-colors"
+            >
+              Close
+            </button>
+          </div>
         ) : (
           /* Success Result */
           <div className="px-6 py-6">
             <div className="text-center mb-6">
               <p className="text-4xl mb-2">🎉</p>
               <h3 className="font-bold text-green-700 text-lg">Submission Successful!</h3>
-              <p className="text-xs text-slate-500 mt-1">Your project was evaluated automatically</p>
+              <p className="text-xs text-slate-500 mt-1">Your exact artifact was evaluated</p>
+              {result.commit_sha && (
+                <p className="text-[11px] text-slate-400 font-mono mt-0.5">Commit: {result.commit_sha.slice(0, 7)}</p>
+              )}
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 text-center">
-                <p className="text-2xl font-bold text-indigo-700">{result.total_score?.toFixed(1)}</p>
-                <p className="text-xs text-indigo-600 mt-1">Total Score</p>
+                <p className="text-2xl font-bold text-indigo-700">{result.total_score != null ? Number(result.total_score).toFixed(1) : "—"}</p>
+                <p className="text-xs text-indigo-600 mt-1">Total Score / 100</p>
               </div>
-              <div className="bg-green-50 border border-green-200 rounded-xl p-4 text-center">
-                <p className="text-2xl font-bold text-green-700">{result.functionality_weighted?.toFixed(1)}</p>
-                <p className="text-xs text-green-600 mt-1">Functionality /30</p>
+              <div className="bg-green-50 border border-green-200 rounded-xl p-4 text-center flex flex-col justify-center">
+                <p className="text-sm font-bold text-green-700">7 Criteria</p>
+                <p className="text-xs text-green-600 mt-1">All Auto-Evaluated</p>
               </div>
-              <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-center">
-                <p className="text-2xl font-bold text-blue-700">{result.code_quality_weighted?.toFixed(1)}</p>
-                <p className="text-xs text-blue-600 mt-1">Code Quality /15</p>
+              <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-center flex flex-col justify-center">
+                <p className="text-sm font-bold text-blue-700">Python Engine</p>
+                <p className="text-xs text-blue-600 mt-1">v2.0.0 (Standards)</p>
               </div>
             </div>
             <p className="mt-4 text-xs text-slate-500 text-center">{result.feedback}</p>
@@ -181,20 +260,49 @@ function SubmitProject() {
       .finally(() => setLoading(false));
   }, []);
 
-  const handleSubmit = async (file) => {
-    if (!selected || !file) return;
+  const handleSubmit = async (payload) => {
+    if (!selected) return;
     setSubmitting(true);
     setResult(null);
     setError("");
     try {
       const body = new FormData();
-      body.append("file", file);
+      if (payload.file) {
+        body.append("file", payload.file);
+      } else if (payload.githubUrl) {
+        body.append("github_url", payload.githubUrl);
+      }
+
       const res = await api.uploadWorkflowSubmission(selected.id, body);
-      const fresh = await api.getStudentHackathons();
-      setParticipations(fresh);
-      const freshSelected = fresh.find((item) => item.id === selected.id) || selected;
-      setSelected(freshSelected);
       setResult(res);
+
+      // Poll until evaluation reaches a terminal state (COMPLETED / FAILED / TIMEOUT)
+      const subId = res.id || res.submission_id;
+      let attempts = 0;
+      const pollTimer = setInterval(async () => {
+        attempts++;
+        try {
+          const report = await api.getWorkflowReport(subId);
+          if (report?.submission) {
+            const st = report.submission.submission_status;
+            setResult({
+              ...res,
+              ...report.submission,
+              ...(report.evaluation || {})
+            });
+            if (["COMPLETED", "FAILED", "TIMEOUT", "EVALUATED", "EVALUATION_FAILED"].includes(st) || attempts > 40) {
+              clearInterval(pollTimer);
+              const fresh = await api.getStudentHackathons();
+              setParticipations(fresh);
+              const freshSelected = fresh.find((item) => item.id === selected.id) || selected;
+              setSelected(freshSelected);
+            }
+          }
+        } catch {
+          clearInterval(pollTimer);
+        }
+      }, 1500);
+
     } catch (e) {
       setError(e.message);
     } finally {
@@ -216,7 +324,7 @@ function SubmitProject() {
         <div className="mb-8">
           <h1 className="text-2xl font-bold text-slate-900">Submit Project</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Upload your project ZIP — it will be auto-evaluated for Functionality and Code Quality
+            Upload your project ZIP or public GitHub URL — all 7 criteria are auto-evaluated by the Python engine
           </p>
         </div>
 
@@ -226,9 +334,11 @@ function SubmitProject() {
           <div className="text-sm text-indigo-800">
             <p className="font-semibold">What happens when you submit?</p>
             <p className="mt-1 text-indigo-600">
-              Your ZIP is extracted and analyzed by our C++ evaluator. It scores your project on
-              <strong> Functionality (30%)</strong> and <strong>Code Quality (15%)</strong> automatically.
-              Organizers then add manual scores for the remaining criteria.
+              Your artifact is safely isolated and analyzed by our Python evaluation engine.
+              It evaluates your project across all <strong>7 criteria (100 pts total)</strong>:
+              Functional Correctness (35%), Build &amp; Execution (15%), Reliability &amp; Testing (15%),
+              Performance &amp; Resource Use (10%), Security &amp; Vulnerability (10%), Code Quality (10%),
+              and Documentation &amp; Setup (5%).
             </p>
           </div>
         </div>
@@ -265,8 +375,8 @@ function SubmitProject() {
                       <div>
                         <p className="text-xs text-slate-400">Status</p>
                         <p className={`text-xs font-medium ${
-                          p.submission_status === "EVALUATED" ? "text-green-600" :
-                          p.submission_status === "EVALUATION_FAILED" ? "text-red-500" : "text-slate-600"
+                          p.submission_status === "EVALUATED" || p.submission_status === "COMPLETED" ? "text-green-600" :
+                          p.submission_status === "EVALUATION_FAILED" || p.submission_status === "FAILED" ? "text-red-500" : "text-slate-600"
                         }`}>
                           {p.submission_status || "Not submitted"}
                         </p>

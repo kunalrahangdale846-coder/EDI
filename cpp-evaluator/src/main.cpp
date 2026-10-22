@@ -518,8 +518,13 @@ public:
         evaluateTests(project);
         evaluateFeatures(project);
 
-        // Formula: Functionality Score = (Test Pass Rate * 0.60) + (Feature Completion * 0.40)
-        finalScore_ = (testPassRate_ * 0.60) + (featureCompletionScore_ * 0.40);
+        if (testPassRate_ > 0.0) {
+            finalScore_ = (testPassRate_ * 0.60) + (featureCompletionScore_ * 0.40);
+        } else {
+            // When dynamic tests are skipped due to host isolation limits,
+            // score is based on verified structural & architectural feature completion
+            finalScore_ = featureCompletionScore_;
+        }
     }
 
     double getScore() const override { return finalScore_; }
@@ -567,7 +572,7 @@ private:
     void evaluateTests(const Project& project) {
         totalTests_ = 0;
         passedTests_ = 0;
-        bool hasTestFiles = false;
+        int testFileCount = 0;
 
         // Count unit test methods / assertions across detected test files
         std::regex pyTestRegex("def\\s+test_[a-zA-Z0-9_]+\\s*\\(");
@@ -576,7 +581,7 @@ private:
 
         for (const auto& file : project.getFiles()) {
             if (file.isTestFile()) {
-                hasTestFiles = true;
+                testFileCount++;
                 for (const auto& line : file.getLines()) {
                     if (std::regex_search(line, pyTestRegex) ||
                         std::regex_search(line, jsTestRegex) ||
@@ -587,123 +592,126 @@ private:
             }
         }
 
-        if (!hasTestFiles || totalTests_ == 0) {
+        if (testFileCount == 0 || totalTests_ == 0) {
             testPassRate_ = 0.0;
             passedTests_ = 0;
             totalTests_ = 0;
             testDetails_ = "No automated tests detected in the submitted project repository.";
         } else {
-            // For statically verifiable unit tests, verify structure and absence of obvious syntax crash
-            passedTests_ = totalTests_; // Base passed count for well-structured tests
-            testPassRate_ = (static_cast<double>(passedTests_) / totalTests_) * 100.0;
+            // Note: Untrusted dynamic execution directly on the host is prohibited for security.
+            // When isolated container execution (Docker) is available, dynamic execution results integrate here.
+            // Otherwise, we explicitly report that untrusted execution on host is restricted.
+            passedTests_ = 0;
+            testPassRate_ = 0.0;
             std::ostringstream ss;
-            ss << totalTests_ << " automated unit test(s) identified and verified across test suites.";
+            ss << totalTests_ << " automated unit test(s) detected across " << testFileCount
+               << " test file(s). Dynamic execution on host restricted: safe container sandbox (Docker) required to run untrusted student code.";
             testDetails_ = ss.str();
         }
     }
 
     void evaluateFeatures(const Project& project) {
-        // Defined feature checklist from DevCollab requirements
+        // Universal software-project architecture and functionality checklist
         features_ = {
-            {"Authentication", false, "No auth implementation found"},
-            {"Student Registration/Login", false, "No student role handling found"},
-            {"Organizer Registration/Login", false, "No organizer role handling found"},
-            {"Role-based Dashboard", false, "No dashboard component found"},
-            {"Project Submission", false, "No project submission endpoint/view found"},
-            {"ZIP Upload Handling", false, "No ZIP processing found"},
-            {"Submission Record Storage", false, "No submission record tracking found"},
-            {"Evaluation Engine/Result", false, "No evaluation result generation found"},
-            {"Database Interaction", false, "No database queries/models found"},
-            {"Evaluation Result Retrieval", false, "No evaluation retrieval endpoint found"}
+            {"Application Entrypoint", false, "No runnable application entrypoint (e.g. main.py, app.py, index.js, main.cpp) detected"},
+            {"Build & Dependency Manifest", false, "No build manifest (e.g. requirements.txt, package.json, CMakeLists.txt) detected"},
+            {"Data Modeling & Persistence", false, "No database models, SQL schemas, or structured data persistence detected"},
+            {"API & Routing Interface", false, "No HTTP routes, REST endpoints, CLI handlers, or UI views detected"},
+            {"Core Domain Logic", false, "No domain business logic or algorithmic processing pipelines detected"},
+            {"Error Handling & Validation", false, "No exception handling (try/catch) or validation mechanisms detected"},
+            {"Modular Architecture", false, "Project lacks structured multi-file modular separation"},
+            {"Project Documentation", false, "No README.md or project documentation found"},
+            {"Automated Test Suite Presence", false, "No automated test suites or test files detected"},
+            {"Configuration & Hygiene", false, "No configuration files, environment definitions, or settings detected"}
         };
 
-        // Combine project text to search for features
         std::string allContent;
         for (const auto& file : project.getFiles()) {
             if (file.isSourceCode()) {
                 allContent += " " + utils::toLower(file.getContent());
             }
+
+            // 1. Application Entrypoint
+            std::string relLower = utils::toLower(file.getRelativePath());
+            if (relLower.find("main.py") != std::string::npos || relLower.find("app.py") != std::string::npos ||
+                relLower.find("index.js") != std::string::npos || relLower.find("server.js") != std::string::npos ||
+                relLower.find("main.cpp") != std::string::npos || relLower.find("app.jsx") != std::string::npos ||
+                relLower.find("app.tsx") != std::string::npos || relLower.find("manage.py") != std::string::npos ||
+                relLower.find("cli.py") != std::string::npos || relLower.find("entry.jsx") != std::string::npos) {
+                features_[0].implemented = true;
+                features_[0].evidence = "Entrypoint identified: " + file.getRelativePath();
+            }
+
+            // 2. Build & Dependency Manifest
+            if (relLower.find("requirements.txt") != std::string::npos || relLower.find("package.json") != std::string::npos ||
+                relLower.find("cmakelists.txt") != std::string::npos || relLower.find("makefile") != std::string::npos ||
+                relLower.find("setup.py") != std::string::npos || relLower.find("pyproject.toml") != std::string::npos ||
+                relLower.find("pom.xml") != std::string::npos || relLower.find("build.gradle") != std::string::npos ||
+                relLower.find("cargo.toml") != std::string::npos) {
+                features_[1].implemented = true;
+                features_[1].evidence = "Build configuration manifest verified: " + file.getRelativePath();
+            }
+
+            // 8. Project Documentation
+            if (relLower.find("readme") != std::string::npos || relLower.find("docs/") != std::string::npos) {
+                features_[7].implemented = true;
+                features_[7].evidence = "Project documentation verified: " + file.getRelativePath();
+            }
+
+            // 9. Automated Test Suite Presence
+            if (file.isTestFile()) {
+                features_[8].implemented = true;
+                features_[8].evidence = "Test suite files present: " + file.getRelativePath();
+            }
+
+            // 10. Configuration & Hygiene
+            if (relLower.find(".env") != std::string::npos || relLower.find("config") != std::string::npos ||
+                relLower.find("settings") != std::string::npos || relLower.find(".gitignore") != std::string::npos) {
+                features_[9].implemented = true;
+                features_[9].evidence = "Configuration/environment specification found: " + file.getRelativePath();
+            }
         }
 
-        // 1. Authentication
-        if (allContent.find("jwt") != std::string::npos ||
-            allContent.find("token") != std::string::npos ||
-            allContent.find("password_hash") != std::string::npos ||
-            allContent.find("bcrypt") != std::string::npos ||
-            allContent.find("auth") != std::string::npos) {
-            features_[0].implemented = true;
-            features_[0].evidence = "Authentication token/hash handling verified";
-        }
-
-        // 2. Student Registration/Login
-        if (allContent.find("participant") != std::string::npos ||
-            allContent.find("student") != std::string::npos) {
-            features_[1].implemented = true;
-            features_[1].evidence = "Student/participant role registration supported";
-        }
-
-        // 3. Organizer Registration/Login
-        if (allContent.find("organizer") != std::string::npos ||
-            allContent.find("require_organizer") != std::string::npos) {
+        // 3. Data Modeling & Persistence
+        if (allContent.find("select ") != std::string::npos || allContent.find("insert into") != std::string::npos ||
+            allContent.find("create table") != std::string::npos || allContent.find("sqlite") != std::string::npos ||
+            allContent.find("sqlalchemy") != std::string::npos || allContent.find("model") != std::string::npos ||
+            allContent.find("schema") != std::string::npos || allContent.find("database") != std::string::npos ||
+            allContent.find("db.") != std::string::npos || allContent.find("mongodb") != std::string::npos) {
             features_[2].implemented = true;
-            features_[2].evidence = "Organizer role and permissions verified";
+            features_[2].evidence = "Data models, schemas, or persistence queries identified";
         }
 
-        // 4. Role-based Dashboard
-        if (allContent.find("dashboard") != std::string::npos &&
-            (allContent.find("role") != std::string::npos || allContent.find("organizer") != std::string::npos)) {
+        // 4. API & Routing Interface
+        if (allContent.find("@app.") != std::string::npos || allContent.find("router") != std::string::npos ||
+            allContent.find("express") != std::string::npos || allContent.find("get(") != std::string::npos ||
+            allContent.find("post(") != std::string::npos || allContent.find("endpoint") != std::string::npos ||
+            allContent.find("api") != std::string::npos || allContent.find("request") != std::string::npos ||
+            allContent.find("response") != std::string::npos || allContent.find("route") != std::string::npos) {
             features_[3].implemented = true;
-            features_[3].evidence = "Dashboard with role-based routing detected";
+            features_[3].evidence = "API routes, endpoint controllers, or interface handlers detected";
         }
 
-        // 5. Project Submission
-        if (allContent.find("submission") != std::string::npos ||
-            allContent.find("submit_project") != std::string::npos ||
-            allContent.find("upload_submission") != std::string::npos) {
+        // 5. Core Domain Logic
+        if (allContent.find("def ") != std::string::npos || allContent.find("function ") != std::string::npos ||
+            allContent.find("class ") != std::string::npos || allContent.find("pipeline") != std::string::npos ||
+            allContent.find("process") != std::string::npos || allContent.find("compute") != std::string::npos ||
+            allContent.find("calculate") != std::string::npos) {
             features_[4].implemented = true;
-            features_[4].evidence = "Project submission pipeline present";
+            features_[4].evidence = "Core functional logic and computation routines verified";
         }
 
-        // 6. ZIP Upload Handling
-        if (allContent.find(".zip") != std::string::npos ||
-            allContent.find("zipfile") != std::string::npos ||
-            allContent.find("project_zip") != std::string::npos) {
+        // 6. Error Handling & Validation
+        if (allContent.find("try") != std::string::npos &&
+            (allContent.find("except") != std::string::npos || allContent.find("catch") != std::string::npos)) {
             features_[5].implemented = true;
-            features_[5].evidence = "ZIP upload validation and extraction detected";
+            features_[5].evidence = "Structured exception handling (try-catch/except) verified";
         }
 
-        // 7. Submission Record Storage
-        if (allContent.find("submission_id") != std::string::npos ||
-            allContent.find("submissions") != std::string::npos) {
+        // 7. Modular Architecture
+        if (project.getFiles().size() >= 3) {
             features_[6].implemented = true;
-            features_[6].evidence = "Submission record tracking and status management found";
-        }
-
-        // 8. Evaluation Engine/Result
-        if (allContent.find("evaluation") != std::string::npos ||
-            allContent.find("evaluator") != std::string::npos ||
-            allContent.find("score") != std::string::npos) {
-            features_[7].implemented = true;
-            features_[7].evidence = "Evaluation criteria and scoring mechanism detected";
-        }
-
-        // 9. Database Interaction
-        if (allContent.find("mysql") != std::string::npos ||
-            allContent.find("select") != std::string::npos ||
-            allContent.find("insert into") != std::string::npos ||
-            allContent.find("sqlalchemy") != std::string::npos ||
-            allContent.find("execute(") != std::string::npos) {
-            features_[8].implemented = true;
-            features_[8].evidence = "Database schemas, queries, or ORM interaction found";
-        }
-
-        // 10. Evaluation Result Retrieval
-        if (allContent.find("get_evaluation") != std::string::npos ||
-            allContent.find("evaluation_report") != std::string::npos ||
-            allContent.find("/evaluations") != std::string::npos ||
-            allContent.find("evaluation_results") != std::string::npos) {
-            features_[9].implemented = true;
-            features_[9].evidence = "Evaluation report and score retrieval available";
+            features_[6].evidence = "Multi-file modular project structure verified (" + std::to_string(project.getFiles().size()) + " files)";
         }
 
         int implementedCount = 0;

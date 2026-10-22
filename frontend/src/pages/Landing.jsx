@@ -2,23 +2,21 @@ import { Link } from "react-router-dom";
 import { ROUTES } from "../utils/constants.js";
 
 const CRITERIA = [
-  { name: "Functionality", weight: "30%", icon: "⚡", active: true, color: "bg-green-50 border-green-200 text-green-800" },
-  { name: "Code Quality", weight: "15%", icon: "🔍", active: true, color: "bg-blue-50 border-blue-200 text-blue-800" },
-  { name: "Performance", weight: "10%", icon: "🚀", color: "bg-slate-50 border-slate-200 text-slate-600" },
-  { name: "Database Design", weight: "10%", icon: "🗃️", color: "bg-slate-50 border-slate-200 text-slate-600" },
-  { name: "Documentation", weight: "10%", icon: "📄", color: "bg-slate-50 border-slate-200 text-slate-600" },
-  { name: "Innovation", weight: "10%", icon: "💡", color: "bg-slate-50 border-slate-200 text-slate-600" },
-  { name: "Security", weight: "5%", icon: "🔒", color: "bg-slate-50 border-slate-200 text-slate-600" },
-  { name: "UI/UX", weight: "5%", icon: "🎨", color: "bg-slate-50 border-slate-200 text-slate-600" },
-  { name: "Presentation", weight: "5%", icon: "🎤", color: "bg-slate-50 border-slate-200 text-slate-600" },
+  { name: "Functional Correctness & Feature Completion", weight: "35%", icon: "⚡", active: true, color: "bg-green-50 border-green-200 text-green-800" },
+  { name: "Build & Execution", weight: "15%", icon: "🛠️", active: true, color: "bg-blue-50 border-blue-200 text-blue-800" },
+  { name: "Reliability & Testing", weight: "15%", icon: "🧪", active: true, color: "bg-indigo-50 border-indigo-200 text-indigo-800" },
+  { name: "Performance & Resource Use", weight: "10%", icon: "🚀", active: true, color: "bg-amber-50 border-amber-200 text-amber-800" },
+  { name: "Security & Vulnerability Analysis", weight: "10%", icon: "🛡️", active: true, color: "bg-red-50 border-red-200 text-red-800" },
+  { name: "Code Quality & Maintainability", weight: "10%", icon: "🔍", active: true, color: "bg-purple-50 border-purple-200 text-purple-800" },
+  { name: "Documentation & Setup", weight: "5%", icon: "📚", active: true, color: "bg-teal-50 border-teal-200 text-teal-800" },
 ];
 
 const WORKFLOW = [
   { label: "Hackathon Created", desc: "Organizers set up hackathons with problem statements" },
   { label: "Team Registers", desc: "Students register and form teams" },
-  { label: "Project Submitted", desc: "Teams submit their ZIP project" },
-  { label: "Auto Evaluation", desc: "C++ evaluator scores Functionality & Code Quality" },
-  { label: "Judge Review", desc: "Organizers review and add manual scores" },
+  { label: "Project Submitted", desc: "Teams submit project ZIP or public GitHub URL" },
+  { label: "Auto Evaluation", desc: "Python evaluation engine scores all 7 criteria" },
+  { label: "MCDA Ranking", desc: "Comparative ranking with TOPSIS & WSM" },
   { label: "Leaderboard", desc: "Results are published transparently" },
 ];
 
@@ -36,8 +34,8 @@ function Landing() {
           <span className="text-indigo-600">Fairly &amp; Automatically</span>
         </h1>
         <p className="mt-5 text-lg text-slate-600 max-w-2xl mx-auto">
-          DevCollab Pro automates the scoring of hackathon submissions using static analysis algorithms
-          for Functionality and Code Quality, combined with judge review.
+          DevCollab Pro automates the scoring of hackathon submissions across 7 measurable software quality criteria
+          using algorithm-based static analysis and evidence-based assessment.
         </p>
         <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
           <Link
@@ -57,8 +55,8 @@ function Landing() {
         {/* Stats */}
         <div className="mt-14 grid grid-cols-3 gap-6 max-w-lg mx-auto text-center">
           {[
-            { label: "Criteria Evaluated", value: "9" },
-            { label: "Auto-scored", value: "2" },
+            { label: "Criteria Evaluated", value: "7" },
+            { label: "Auto-scored", value: "7" },
             { label: "Max Score", value: "100" },
           ].map((s) => (
             <div key={s.label}>
@@ -95,7 +93,7 @@ function Landing() {
       <section className="py-16 max-w-7xl mx-auto px-4">
         <h2 className="text-2xl font-bold text-slate-900 text-center">Evaluation Criteria</h2>
         <p className="mt-2 text-slate-500 text-center text-sm">
-          Two criteria are <span className="text-green-700 font-medium">automatically evaluated</span> by our C++ engine
+          All <span className="text-green-700 font-medium">7 criteria are automatically evaluated</span> by our Python engine
         </p>
         <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {CRITERIA.map((c) => (
@@ -118,7 +116,7 @@ function Landing() {
       {/* CTA */}
       <section className="bg-indigo-600 py-16 text-center text-white">
         <h2 className="text-2xl font-bold">Ready to participate?</h2>
-        <p className="mt-2 text-indigo-200">Register, join a team, and submit your project ZIP today.</p>
+        <p className="mt-2 text-indigo-200">Register, join a team, and submit your project ZIP or GitHub URL today.</p>
         <div className="mt-6 flex justify-center gap-4">
           <Link to={ROUTES.LOGIN} className="bg-white text-indigo-700 px-6 py-3 rounded-lg font-medium hover:bg-indigo-50 transition-colors">
             Sign Up / Login

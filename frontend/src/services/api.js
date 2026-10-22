@@ -15,9 +15,9 @@ export async function apiRequest(path, options = {}) {
       },
     });
   } catch {
-    // fetch() itself threw — backend is unreachable (not running, wrong port, CORS preflight failed, etc.)
+    // fetch() can fail when the backend is unreachable or a large upload is interrupted.
     throw new Error(
-      "Cannot reach the backend server. Make sure the FastAPI backend is running on http://127.0.0.1:8000."
+      "The backend connection failed or the upload was interrupted. Make sure the FastAPI backend is running on http://127.0.0.1:8000 and retry."
     );
   }
 
@@ -98,11 +98,17 @@ export const api = {
   getOrganizerSubmissions: (hackathonId) => apiRequest(`/organizer/hackathons/${hackathonId}/submissions`),
   evaluateWorkflowSubmission: (submissionId, evaluation) => apiRequest(`/organizer/evaluations/${submissionId}`, { method: "POST", body: JSON.stringify(evaluation) }),
   publishLeaderboard: (id) => apiRequest(`/hackathons/${id}/publish-leaderboard`, { method: "POST" }),
+  unpublishLeaderboard: (id) => apiRequest(`/hackathons/${id}/unpublish-leaderboard`, { method: "POST" }),
+  getLeaderboardStatus: (id) => apiRequest(`/hackathons/${id}/leaderboard-status`),
   getWorkflowLeaderboard: (id) => apiRequest(`/hackathons/${id}/leaderboard`),
   getWorkflowLeaderboardByContest: (contestId) => apiRequest(`/hackathons/contest/${encodeURIComponent(contestId)}/leaderboard`),
   getEvaluationCriteria: () => apiRequest("/evaluation-criteria"),
+  getRubric: () => apiRequest("/rubric"),
   reEvaluateSubmission: (submissionId) => apiRequest(`/submissions/${submissionId}/re-evaluate`, { method: "POST" }),
   getWorkflowReport: (submissionId) => apiRequest(`/workflow-submissions/${submissionId}/report`),
+  getWorkflowSubmissionLogs: (submissionId) => apiRequest(`/workflow-submissions/${submissionId}/logs`),
+  cancelEvaluation: (submissionId) => apiRequest(`/submissions/${submissionId}/cancel`, { method: "POST" }),
+  getHackathonMcdaRanking: (hackathonId) => apiRequest(`/hackathons/${hackathonId}/mcda-ranking`),
   getHackathonTeams: (hackathonId) => apiRequest(`/hackathons/${hackathonId}/teams`),
   joinWorkflowTeam: (teamId) => apiRequest(`/teams/${teamId}/join`, { method: "POST" }),
 };

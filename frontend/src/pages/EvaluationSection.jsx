@@ -12,8 +12,12 @@ const SCORE_FIELDS = [
 function StatusBadge({ status }) {
   const map = {
     EVALUATED: "bg-green-100 text-green-700",
+    COMPLETED: "bg-green-100 text-green-700",
     EVALUATION_FAILED: "bg-red-100 text-red-700",
+    FAILED: "bg-red-100 text-red-700",
     EVALUATING: "bg-yellow-100 text-yellow-700",
+    RUNNING_CHECKS: "bg-yellow-100 text-yellow-700",
+    PREPARING_ARTIFACT: "bg-yellow-100 text-yellow-700",
     SUBMITTED: "bg-blue-100 text-blue-700",
   };
   return (
@@ -48,12 +52,12 @@ function ScoreInput({ label, color, value, onChange }) {
 }
 
 function EvaluationCard({ row, draft, onUpdate, onSave, saving }) {
-  const autoScored = row.functionality_raw != null || row.code_quality_raw != null;
-  const [detailsOpen, setDetailsOpen] = useState(false);
   let details = null;
   if (row.details_json) {
     try { details = JSON.parse(row.details_json); } catch { /**/ }
   }
+
+  const autoScored = row.functionality_raw != null || row.code_quality_raw != null || details?.criteria != null || row.total_score != null;
 
   return (
     <article className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
@@ -85,61 +89,52 @@ function EvaluationCard({ row, draft, onUpdate, onSave, saving }) {
       {autoScored && (
         <div className="px-5 py-4 bg-slate-50 border-b border-slate-100">
           <div className="flex items-center gap-2 mb-3">
-            <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">Auto Evaluation</span>
-            <span className="text-xs bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full">C++ Engine</span>
+            <span className="text-xs font-semibold text-slate-600 uppercase tracking-wide">Automated Rubric Evaluation</span>
+            <span className="text-xs bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full font-medium">Python Engine v2.0.0</span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-            {row.functionality_raw != null && (
-              <div>
-                <p className="text-slate-500">⚡ Functionality</p>
-                <p className="font-bold text-green-700 mt-0.5">{Number(row.functionality_raw).toFixed(1)}% raw → {Number(row.functionality_weighted).toFixed(1)}/30</p>
+
+          {details?.criteria ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                {Object.entries(details.criteria).map(([cid, crit]) => (
+                  <div key={cid} className="bg-white p-2.5 rounded-lg border border-slate-200">
+                    <p className="text-slate-500 truncate font-medium text-[11px]">{crit.name}</p>
+                    <div className="flex items-center justify-between mt-1">
+                      <span className="font-bold text-indigo-700">
+                        {crit.awarded_points != null ? Number(crit.awarded_points).toFixed(1) : 0} / {crit.max_points}
+                      </span>
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                        crit.execution_status === "PASS" ? "bg-green-100 text-green-700" :
+                        crit.execution_status === "FAIL" ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-600"
+                      }`}>{crit.execution_status}</span>
+                    </div>
+                  </div>
+                ))}
               </div>
-            )}
-            {row.code_quality_raw != null && (
-              <div>
-                <p className="text-slate-500">🔍 Code Quality</p>
-                <p className="font-bold text-blue-700 mt-0.5">{Number(row.code_quality_raw).toFixed(1)}% raw → {Number(row.code_quality_weighted).toFixed(1)}/15</p>
-              </div>
-            )}
-            <div className="col-span-2">
-              <p className="text-slate-500">Feedback</p>
-              <p className="text-slate-700 mt-0.5 leading-relaxed">{row.feedback}</p>
+              {row.feedback && (
+                <div className="text-xs text-slate-600 bg-white p-2.5 rounded-lg border border-slate-200">
+                  <span className="font-semibold text-slate-700">Engine Feedback: </span>{row.feedback}
+                </div>
+              )}
             </div>
-          </div>
-
-          {details && (
-            <button
-              onClick={() => setDetailsOpen((v) => !v)}
-              className="mt-3 text-xs text-indigo-600 hover:underline"
-            >
-              {detailsOpen ? "▲ Hide details" : "▼ Show full evaluation details"}
-            </button>
-          )}
-
-          {detailsOpen && details && (
-            <div className="mt-3 grid sm:grid-cols-2 gap-4 text-xs border-t border-slate-200 pt-3">
-              {details.functionality && (
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+              {row.functionality_raw != null && (
                 <div>
-                  <p className="font-semibold text-slate-700 mb-2">⚡ Functionality Details</p>
-                  <p>Tests: {details.functionality.passed_tests}/{details.functionality.total_tests}</p>
-                  <p>Feature completion: {details.functionality.feature_completion?.toFixed(1)}%</p>
-                  <ul className="mt-2 space-y-0.5">
-                    {details.functionality.features?.map((f) => (
-                      <li key={f.name} className={f.status ? "text-green-600" : "text-red-400"}>
-                        {f.status ? "✓" : "✗"} {f.name}
-                      </li>
-                    ))}
-                  </ul>
+                  <p className="text-slate-500">⚡ Functional Score</p>
+                  <p className="font-bold text-green-700 mt-0.5">{Number(row.functionality_raw).toFixed(1)}% raw</p>
                 </div>
               )}
-              {details.code_quality && (
+              {row.code_quality_raw != null && (
                 <div>
-                  <p className="font-semibold text-slate-700 mb-2">🔍 Code Quality Details</p>
-                  <p>Cyclomatic: {details.code_quality.cyclomatic?.score?.toFixed(1)}%</p>
-                  <p>Duplication: {details.code_quality.duplication?.score?.toFixed(1)}%</p>
-                  <p>Static analysis: {details.code_quality.static_analysis?.score?.toFixed(1)}% ({details.code_quality.static_analysis?.findings_count} findings)</p>
+                  <p className="text-slate-500">🔍 Code Quality Score</p>
+                  <p className="font-bold text-blue-700 mt-0.5">{Number(row.code_quality_raw).toFixed(1)}% raw</p>
                 </div>
               )}
+              <div className="col-span-2">
+                <p className="text-slate-500">Feedback</p>
+                <p className="text-slate-700 mt-0.5 leading-relaxed">{row.feedback || "Evaluated by automated pipeline."}</p>
+              </div>
             </div>
           )}
         </div>

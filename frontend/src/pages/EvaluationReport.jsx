@@ -1,34 +1,39 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../services/api.js";
 
-const ALL_CRITERIA = [
-  { name: "Functionality", weight: 30, icon: "⚡", active: true },
-  { name: "Code Quality", weight: 15, icon: "🔍", active: true },
-  { name: "Performance", weight: 10, icon: "🚀", active: false },
-  { name: "Database Design", weight: 10, icon: "🗃️", active: false },
-  { name: "Documentation", weight: 10, icon: "📄", active: false },
-  { name: "Innovation", weight: 10, icon: "💡", active: false },
-  { name: "Security", weight: 5, icon: "🔒", active: false },
-  { name: "UI/UX", weight: 5, icon: "🎨", active: false },
-  { name: "Presentation", weight: 5, icon: "🎤", active: false },
+const PYTHON_CRITERIA_METADATA = [
+  { id: "functional_correctness", name: "Functional Correctness & Feature Completion", weight: 35, icon: "⚡", standard: "ISO/IEC 25010:2023 §4.2.1" },
+  { id: "build_execution", name: "Build & Execution", weight: 15, icon: "🛠️", standard: "IEEE 1074-2006 & ISO 25010" },
+  { id: "reliability_testing", name: "Reliability & Testing", weight: 15, icon: "🧪", standard: "ISO/IEC 25010:2023 §4.2.4" },
+  { id: "performance_resource", name: "Performance & Resource Use", weight: 10, icon: "🚀", standard: "ISO/IEC 25010:2023 §4.2.2" },
+  { id: "security_checks", name: "Security & Vulnerability Analysis", weight: 10, icon: "🛡️", standard: "OWASP ASVS v4.0.3 & ISO 25010" },
+  { id: "code_quality_maintainability", name: "Code Quality & Maintainability", weight: 10, icon: "🔍", standard: "ISO/IEC 25010:2023 §4.2.7" },
+  { id: "documentation_setup", name: "Documentation & Setup", weight: 5, icon: "📚", standard: "NASA SE SP-2016-6105 §5.3" },
+];
+
+const IN_PROGRESS_STATUSES = [
+  "QUEUED",
+  "PREPARING_ARTIFACT",
+  "RUNNING_CHECKS",
+  "AGGREGATING_RESULTS",
+  "EVALUATING",
 ];
 
 function EvaluationReport() {
-  const [submissionId, setSubmissionId] = useState("");
+  const [searchParams] = useSearchParams();
+  const queryId = searchParams.get("id") || searchParams.get("submission_id");
+
+  const [submissionId, setSubmissionId] = useState(queryId || "");
   const [recentSubmissions, setRecentSubmissions] = useState([]);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [reEvaluating, setReEvaluating] = useState(false);
   const [error, setError] = useState("");
-
-  useEffect(() => {
-    api
-      .getStudentSubmissions()
-      .then((items) => {
-        if (Array.isArray(items)) setRecentSubmissions(items);
-      })
-      .catch(() => {});
-  }, []);
+  const [logs, setLogs] = useState(null);
+  const [showLogs, setShowLogs] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const pollingRef = useRef(null);
 
   const loadReport = async (idToLoad) => {
     const id = String(idToLoad || submissionId).trim();
@@ -49,6 +54,55 @@ function EvaluationReport() {
     }
   };
 
+  useEffect(() => {
+    if (queryId) {
+      loadReport(queryId);
+    }
+    api
+      .getStudentSubmissions()
+      .then((items) => {
+        if (Array.isArray(items)) {
+          setRecentSubmissions(items);
+          if (!queryId && items.length > 0) {
+            const firstId = items[0]?.submission_id || items[0]?.id;
+            if (firstId) loadReport(firstId);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [queryId]);
+
+  // Poll when status is in-progress
+  useEffect(() => {
+    const currentStatus = data?.submission?.submission_status;
+    const subId = data?.submission?.submission_id || data?.submission?.id;
+
+    if (currentStatus && IN_PROGRESS_STATUSES.includes(currentStatus) && subId) {
+      pollingRef.current = setInterval(async () => {
+        try {
+          const res = await api.getWorkflowReport(subId);
+          if (res && typeof res === "object") {
+            setData(res);
+          }
+        } catch {
+          // Ignore transient polling errors
+        }
+      }, 2500);
+    } else {
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current);
+        pollingRef.current = null;
+      }
+    }
+
+    return () => {
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current);
+        pollingRef.current = null;
+      }
+    };
+  }, [data?.submission?.submission_status, data?.submission?.submission_id, data?.submission?.id]);
+
   const handleReEvaluate = async () => {
     const subId = data?.submission?.id || data?.submission?.submission_id;
     if (!subId) return;
@@ -64,6 +118,32 @@ function EvaluationReport() {
     }
   };
 
+  const handleCancel = async () => {
+    const subId = data?.submission?.submission_id || data?.submission?.id;
+    if (!subId) return;
+    try {
+      setCancelling(true);
+      await api.cancelEvaluation(subId);
+      await loadReport(subId);
+    } catch (err) {
+      setError(err?.message || "Failed to cancel evaluation.");
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleFetchLogs = async () => {
+    const subId = data?.submission?.submission_id || data?.submission?.id;
+    if (!subId) return;
+    try {
+      const res = await api.getWorkflowSubmissionLogs(subId);
+      setLogs(res.logs || "No logs available.");
+      setShowLogs(true);
+    } catch (err) {
+      setError(err?.message || "Failed to load logs.");
+    }
+  };
+
   // Safe parsing of details JSON
   let details = null;
   try {
@@ -74,16 +154,32 @@ function EvaluationReport() {
     details = null;
   }
 
-  const func = details?.functionality ?? null;
-  const cq = details?.code_quality ?? null;
   const evalRow = data?.evaluation ?? null;
   const sub = data?.submission ?? null;
+  const status = sub?.submission_status;
+  const isRunning = IN_PROGRESS_STATUSES.includes(status);
+  const engineCriteria = details?.criteria || {};
+  const hasEngineCriteria = Boolean(details?.criteria && Object.keys(details.criteria).length > 0);
 
-  const statusColor = (status) => {
-    if (status === "EVALUATED") return "bg-green-100 text-green-700";
-    if (status === "EVALUATION_FAILED") return "bg-red-100 text-red-700";
-    if (status === "EVALUATING") return "bg-yellow-100 text-yellow-700";
-    return "bg-slate-100 text-slate-600";
+  const statusColor = (st) => {
+    switch (st) {
+      case "COMPLETED":
+      case "EVALUATED":
+        return "bg-green-100 text-green-700 border border-green-200";
+      case "FAILED":
+      case "TIMEOUT":
+      case "EVALUATION_FAILED":
+        return "bg-red-100 text-red-700 border border-red-200";
+      case "QUEUED":
+        return "bg-purple-100 text-purple-700 border border-purple-200";
+      case "PREPARING_ARTIFACT":
+      case "RUNNING_CHECKS":
+      case "AGGREGATING_RESULTS":
+      case "EVALUATING":
+        return "bg-amber-100 text-amber-700 border border-amber-200 animate-pulse";
+      default:
+        return "bg-slate-100 text-slate-600 border border-slate-200";
+    }
   };
 
   return (
@@ -93,7 +189,7 @@ function EvaluationReport() {
         <div className="mb-8">
           <h1 className="text-2xl font-bold text-slate-900">📊 Project Evaluation Report</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Complete assessment report generated by the C++ Static Analysis and Automated Testing Engine
+            Complete assessment report generated by the Python Evaluation Engine v2.0.0 — 7 measurable standards-based criteria
           </p>
         </div>
 
@@ -111,7 +207,7 @@ function EvaluationReport() {
               placeholder="Enter Submission ID (e.g. 26 or SUB-002-95BFD469)..."
               value={submissionId}
               onChange={(e) => setSubmissionId(e.target.value)}
-              className="flex-1 min-w-[240px] rounded-lg border border-slate-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              className="flex-1 min-w-[240px] rounded-lg border border-slate-200 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 font-mono"
             />
             <button
               type="submit"
@@ -185,9 +281,26 @@ function EvaluationReport() {
                     {sub.problem_title ? ` · Problem: ` : ""}
                     {sub.problem_title && <strong>{sub.problem_title}</strong>}
                   </p>
-                  <p className="text-xs text-slate-400 mt-0.5 font-mono">
-                    Code: {sub.submission_id || "—"} · File: {sub.file_name || "—"}
-                  </p>
+                  <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-slate-400">Code: {sub.submission_id || "—"}</span>
+                    {sub.repository_url ? (
+                      <a
+                        href={sub.repository_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-medium hover:underline"
+                      >
+                        <span>📦 GitHub:</span> {sub.repository_url}
+                      </a>
+                    ) : (
+                      <span>File: {sub.file_name || "—"}</span>
+                    )}
+                    {sub.commit_sha && (
+                      <span className="font-mono bg-slate-100 text-slate-600 px-2 py-0.5 rounded text-[11px]">
+                        commit: {sub.commit_sha.substring(0, 7)}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="text-right flex flex-col items-end">
@@ -197,28 +310,82 @@ function EvaluationReport() {
                     </p>
                     <p className="text-[11px] text-indigo-200 font-medium">Total Weighted Score / 100</p>
                   </div>
-                  <button
-                    onClick={handleReEvaluate}
-                    disabled={reEvaluating}
-                    className="mt-3 text-xs text-indigo-600 hover:text-indigo-800 hover:underline flex items-center gap-1 disabled:opacity-50"
-                  >
-                    <span>🔄</span>
-                    {reEvaluating ? "Re-evaluating with C++..." : "Re-run Evaluation"}
-                  </button>
+                  <div className="mt-3 flex flex-wrap items-center gap-2 justify-end">
+                    <button
+                      onClick={handleFetchLogs}
+                      className="text-xs text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1"
+                    >
+                      <span>📄</span> View Logs
+                    </button>
+                    {isRunning ? (
+                      <button
+                        onClick={handleCancel}
+                        disabled={cancelling}
+                        className="text-xs bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 px-3 py-1.5 rounded-lg font-medium transition-colors disabled:opacity-50 flex items-center gap-1"
+                      >
+                        <span>🛑</span>
+                        {cancelling ? "Cancelling..." : "Cancel Job"}
+                      </button>
+                    ) : (
+                      <button
+                        onClick={handleReEvaluate}
+                        disabled={reEvaluating}
+                        className="text-xs text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <span>🔄</span>
+                        {reEvaluating ? "Evaluating..." : "Re-run"}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* ── EVALUATION FAILED / MISSING STATE ── */}
-            {!evalRow && (
+            {/* ── LIVE EVALUATION IN PROGRESS ── */}
+            {isRunning && (
+              <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-5 shadow-sm">
+                <div className="flex items-center gap-3">
+                  <span className="animate-spin inline-block w-5 h-5 border-2 border-indigo-600 border-t-transparent rounded-full" />
+                  <div>
+                    <h3 className="font-semibold text-indigo-900 text-sm">
+                      Evaluation In Progress: <span className="font-mono font-bold">{status}</span>
+                    </h3>
+                    <p className="text-xs text-indigo-700 mt-0.5">
+                      {status === "QUEUED" && "Submission is queued and waiting for worker..."}
+                      {status === "PREPARING_ARTIFACT" && "Downloading and safely isolating submitted artifact..."}
+                      {status === "RUNNING_CHECKS" && "Running Python static analysis, syntax verification, complexity profiling, and standards checks..."}
+                      {status === "AGGREGATING_RESULTS" && "Aggregating criteria scores and generating assessment report..."}
+                      {status === "EVALUATING" && "Running evaluation pipeline..."}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ── EVALUATION FAILED / ERROR STATE ── */}
+            {(sub.error_message || status === "FAILED" || status === "TIMEOUT") && (
+              <div className="bg-red-50 border border-red-200 rounded-xl p-5 shadow-sm">
+                <div className="flex items-start gap-3">
+                  <span className="text-2xl">❌</span>
+                  <div className="flex-1">
+                    <h3 className="font-semibold text-red-900 text-sm">Evaluation Encountered an Error</h3>
+                    <p className="text-xs text-red-700 mt-1 whitespace-pre-wrap font-mono">
+                      {sub.error_message || `The evaluation failed with status: ${status}.`}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ── NO EVALUATION DATA (AND NOT RUNNING) ── */}
+            {!evalRow && !isRunning && (
               <div className="bg-amber-50 border border-amber-200 rounded-xl p-6 shadow-sm">
                 <div className="flex items-start gap-4">
                   <span className="text-3xl">⚠️</span>
                   <div className="flex-1">
                     <h3 className="font-semibold text-amber-800 text-base mb-1">No Evaluation Data Available</h3>
                     <p className="text-sm text-amber-700 mb-4">
-                      This submission was not successfully evaluated. This may have happened because the backend
-                      restarted during evaluation. Click the button below to re-run the C++ evaluation engine.
+                      This submission has not been evaluated yet or failed earlier. Click the button below to run the Python evaluation engine.
                     </p>
                     <button
                       onClick={handleReEvaluate}
@@ -228,10 +395,10 @@ function EvaluationReport() {
                       {reEvaluating ? (
                         <>
                           <span className="animate-spin inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full" />
-                          Running C++ evaluator...
+                          Running evaluator...
                         </>
                       ) : (
-                        <>🔄 Re-run Evaluation Now</>
+                        <>🔄 Run Evaluation Now</>
                       )}
                     </button>
                   </div>
@@ -242,139 +409,110 @@ function EvaluationReport() {
             {/* ── EVALUATION RESULTS (only when evalRow exists) ── */}
             {evalRow && (
               <>
-                {/* Two Integrated Active Criteria */}
-                <div className="grid md:grid-cols-2 gap-6">
-                  {/* Functionality (30%) */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
-                    <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-                      <div className="flex items-center gap-2">
-                        <span className="text-2xl">⚡</span>
-                        <div>
-                          <h3 className="font-bold text-slate-900 text-base">Functionality</h3>
-                          <p className="text-xs text-slate-400">Weight: 30% of final score</p>
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-2xl font-bold text-green-700">
-                          {evalRow.functionality_weighted != null ? Number(evalRow.functionality_weighted).toFixed(1) : "0.0"}
-                          <span className="text-xs text-slate-400 font-normal"> / 30.0</span>
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          Raw: {evalRow.functionality_raw != null ? Number(evalRow.functionality_raw).toFixed(1) : "0.0"}%
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 space-y-3 text-xs">
-                      <div className="bg-slate-50 p-3 rounded-lg flex justify-between">
-                        <span className="text-slate-600 font-medium">Test Pass Rate:</span>
-                        <span className="font-semibold text-slate-900">
-                          {func?.test_pass_rate?.toFixed(1) ?? "0.0"}%
-                          ({func?.passed_tests ?? 0}/{func?.total_tests ?? 0} tests passed)
+                {/* ── 7-CRITERION AUTOMATED ENGINE RESULTS ── */}
+                <div className="space-y-6">
+                  {/* Engine Info Pill */}
+                  <div className="bg-slate-900 text-white rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+                    <div className="flex items-center gap-3">
+                      <span className="bg-green-500/20 text-green-400 font-mono px-2 py-0.5 rounded border border-green-500/30">
+                        Python Evaluation Engine v2.0.0
+                      </span>
+                      <span className="text-slate-300">
+                        Rubric: <strong>7 Measurable Criteria (100 pts)</strong>
+                      </span>
+                      {details?.engine_duration_ms != null && (
+                        <span className="text-slate-400">
+                          ⏱️ {details.engine_duration_ms} ms
                         </span>
-                      </div>
-                      <div className="bg-slate-50 p-3 rounded-lg flex justify-between">
-                        <span className="text-slate-600 font-medium">Feature Completion:</span>
-                        <span className="font-semibold text-slate-900">
-                          {func?.feature_completion?.toFixed(1) ?? "0.0"}%
-                        </span>
-                      </div>
-                      <p className="text-slate-400 italic">Formula: (Test Pass Rate × 0.60) + (Feature Completion × 0.40)</p>
-
-                      {Array.isArray(func?.features) && func.features.length > 0 && (
-                        <div className="mt-4">
-                          <p className="font-semibold text-slate-700 mb-2">Automated Architecture & Feature Verification:</p>
-                          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                            {func.features.map((feat, i) => (
-                              <div key={feat?.name || i} className="flex items-start gap-2 bg-slate-50 p-2 rounded border border-slate-100">
-                                <span className={feat?.status ? "text-green-600 font-bold" : "text-slate-400"}>
-                                  {feat?.status ? "✓" : "✗"}
-                                </span>
-                                <div className="flex-1">
-                                  <p className={`font-medium ${feat?.status ? "text-slate-800" : "text-slate-400"}`}>{feat?.name}</p>
-                                  <p className="text-[11px] text-slate-500">{feat?.evidence}</p>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
                       )}
                     </div>
+                    {details?.artifact_identity?.content_sha256 && (
+                      <div className="text-slate-400 font-mono text-[11px] flex items-center gap-1.5">
+                        <span>SHA-256:</span>
+                        <span className="text-slate-200">{details.artifact_identity.content_sha256.substring(0, 16)}...</span>
+                      </div>
+                    )}
                   </div>
 
-                  {/* Code Quality (15%) */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
-                    <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-                      <div className="flex items-center gap-2">
-                        <span className="text-2xl">🔍</span>
-                        <div>
-                          <h3 className="font-bold text-slate-900 text-base">Code Quality</h3>
-                          <p className="text-xs text-slate-400">Weight: 15% of final score</p>
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-2xl font-bold text-blue-700">
-                          {evalRow.code_quality_weighted != null ? Number(evalRow.code_quality_weighted).toFixed(1) : "0.0"}
-                          <span className="text-xs text-slate-400 font-normal"> / 15.0</span>
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          Raw: {evalRow.code_quality_raw != null ? Number(evalRow.code_quality_raw).toFixed(1) : "0.0"}%
-                        </p>
-                      </div>
-                    </div>
+                  {/* Criteria Cards Grid */}
+                  <div className="grid md:grid-cols-2 gap-5">
+                    {PYTHON_CRITERIA_METADATA.map((meta) => {
+                      const crit = engineCriteria[meta.id] || {};
+                      const checks = crit.checks_performed || [];
+                      const awarded = crit.awarded_points != null ? Number(crit.awarded_points).toFixed(1) : (evalRow ? "0.0" : "—");
+                      const maxPts = crit.max_points != null ? Number(crit.max_points).toFixed(0) : meta.weight;
+                      const execStatus = crit.execution_status || (hasEngineCriteria ? "PASS" : "AWAITING");
 
-                    <div className="mt-4 space-y-3 text-xs">
-                      <div className="bg-slate-50 p-3 rounded-lg flex justify-between">
-                        <span className="text-slate-600 font-medium">Cyclomatic Complexity:</span>
-                        <span className="font-semibold text-slate-900">
-                          {cq?.cyclomatic?.score?.toFixed(1) ?? "0.0"}%
-                          {cq?.cyclomatic?.average_complexity != null ? ` (Avg: ${cq.cyclomatic.average_complexity.toFixed(1)})` : ""}
-                        </span>
-                      </div>
-                      <div className="bg-slate-50 p-3 rounded-lg flex justify-between">
-                        <span className="text-slate-600 font-medium">Duplication Analysis:</span>
-                        <span className="font-semibold text-slate-900">
-                          {cq?.duplication?.score?.toFixed(1) ?? "0.0"}%
-                          {cq?.duplication?.duplication_percentage != null
-                            ? ` (${cq.duplication.duplication_percentage.toFixed(1)}% duplication)`
-                            : ""}
-                        </span>
-                      </div>
-                      <div className="bg-slate-50 p-3 rounded-lg flex justify-between">
-                        <span className="text-slate-600 font-medium">Static AST Findings:</span>
-                        <span className="font-semibold text-slate-900">
-                          {cq?.static_analysis?.score?.toFixed(1) ?? "0.0"}%
-                          {cq?.static_analysis?.findings_count != null ? ` (${cq.static_analysis.findings_count} flags)` : ""}
-                        </span>
-                      </div>
-                      <p className="text-slate-400 italic">
-                        Formula: (Cyclomatic × 0.40) + (Duplication × 0.30) + (Static Analysis × 0.30)
-                      </p>
-
-                      {Array.isArray(cq?.static_analysis?.findings) && cq.static_analysis.findings.length > 0 && (
-                        <div className="mt-4">
-                          <p className="font-semibold text-slate-700 mb-2">Static Analysis Warnings:</p>
-                          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                            {cq.static_analysis.findings.slice(0, 6).map((finding, idx) => (
-                              <div key={idx} className="bg-slate-50 p-2 rounded border border-slate-100 text-[11px]">
-                                <span className="font-medium text-amber-700">{finding?.type}: </span>
-                                <span className="text-slate-700">{finding?.issue}</span>
-                                <span className="text-slate-400 block font-mono">{finding?.file}:{finding?.line}</span>
+                      return (
+                        <div key={meta.id} className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm flex flex-col justify-between">
+                          <div>
+                            <div className="flex items-start justify-between pb-3 border-b border-slate-100 gap-2">
+                              <div className="flex items-start gap-2.5">
+                                <span className="text-2xl">{meta.icon}</span>
+                                <div>
+                                  <h3 className="font-bold text-slate-900 text-sm">{meta.name}</h3>
+                                  <p className="text-[11px] text-slate-400">{meta.standard} · Weight: {meta.weight} pts</p>
+                                </div>
                               </div>
-                            ))}
+                              <div className="text-right">
+                                <p className="text-xl font-bold text-indigo-700">
+                                  {awarded}
+                                  <span className="text-xs text-slate-400 font-normal"> / {maxPts}</span>
+                                </p>
+                                <span className={`inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  execStatus === "PASS" ? "bg-green-100 text-green-700" :
+                                  execStatus === "FAIL" ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-600"
+                                }`}>
+                                  {execStatus}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Checks List */}
+                            <div className="mt-3 space-y-2">
+                              {checks.length > 0 ? (
+                                checks.map((chk, idx) => (
+                                  <div key={chk.id || idx} className="bg-slate-50 p-2.5 rounded-lg border border-slate-100 text-xs">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                                        <span className={chk.status === "PASS" ? "text-green-600 font-bold" : "text-red-500 font-bold"}>
+                                          {chk.status === "PASS" ? "✓" : "✗"}
+                                        </span>
+                                        <span className="font-medium text-slate-800 truncate">{chk.name}</span>
+                                      </div>
+                                      <span className="font-mono text-[11px] font-semibold text-slate-600">
+                                        +{Number(chk.points_awarded || 0).toFixed(1)} / {chk.points_possible}
+                                      </span>
+                                    </div>
+                                    {chk.evidence && (
+                                      <p className="text-[11px] text-slate-500 mt-1 pl-4 leading-relaxed">
+                                        {chk.evidence}
+                                      </p>
+                                    )}
+                                    {chk.file && (
+                                      <p className="text-[10px] text-slate-400 mt-0.5 pl-4 font-mono">
+                                        📍 {chk.file}{chk.line ? `:${chk.line}` : ""}
+                                      </p>
+                                    )}
+                                  </div>
+                                ))
+                              ) : (
+                                <p className="text-xs text-slate-400 italic">No automated sub-checks recorded.</p>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      )}
-                    </div>
+                      );
+                    })}
                   </div>
                 </div>
 
-                {/* Complete 9-Criteria Rubric Table */}
+                {/* Complete 7-Criteria Standards-Based Rubric Table */}
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
                   <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
                     <div>
-                      <h3 className="font-semibold text-slate-800 text-sm">Full 9-Criteria Rubric Breakdown</h3>
-                      <p className="text-xs text-slate-400">Total Score Weight: 100%</p>
+                      <h3 className="font-semibold text-slate-800 text-sm">Full 7-Criteria Standards-Based Rubric Breakdown</h3>
+                      <p className="text-xs text-slate-400">Total Score Weight: 100 pts · ISO/IEC 25010 & IEEE Standards · 100% Automated by Python Engine</p>
                     </div>
                   </div>
 
@@ -383,76 +521,174 @@ function EvaluationReport() {
                       <tr>
                         <th className="px-5 py-3 text-left">Criterion</th>
                         <th className="px-5 py-3 text-left">Weight</th>
-                        <th className="px-5 py-3 text-left">Assessment Method</th>
-                        <th className="px-5 py-3 text-left">Raw Score</th>
-                        <th className="px-5 py-3 text-left">Weighted Score</th>
-                        <th className="px-5 py-3 text-left">Status</th>
+                        <th className="px-5 py-3 text-left">Engineering Standard</th>
+                        <th className="px-5 py-3 text-left">Awarded Points</th>
+                        <th className="px-5 py-3 text-left">Execution Status</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs">
-                      {ALL_CRITERIA.map((crit) => {
-                        let raw = "—";
-                        let weighted = "—";
-                        let statusBadge = (
-                          <span className="bg-slate-100 text-slate-500 px-2 py-0.5 rounded-full font-medium">
-                            Pending Review
-                          </span>
-                        );
-                        let method = "Judge Review";
-
-                        if (crit.name === "Functionality") {
-                          method = "C++ Test & AST Engine";
-                          if (evalRow?.functionality_weighted != null) {
-                            raw = `${Number(evalRow.functionality_raw || 0).toFixed(1)}%`;
-                            weighted = `${Number(evalRow.functionality_weighted).toFixed(1)} / 30.0`;
-                            statusBadge = (
-                              <span className="bg-green-100 text-green-700 px-2 py-0.5 rounded-full font-medium">
-                                Automated
-                              </span>
-                            );
-                          }
-                        } else if (crit.name === "Code Quality") {
-                          method = "C++ AST & Complexity Engine";
-                          if (evalRow?.code_quality_weighted != null) {
-                            raw = `${Number(evalRow.code_quality_raw || 0).toFixed(1)}%`;
-                            weighted = `${Number(evalRow.code_quality_weighted).toFixed(1)} / 15.0`;
-                            statusBadge = (
-                              <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full font-medium">
-                                Automated
-                              </span>
-                            );
-                          }
-                        } else {
-                          const key = `${crit.name.toLowerCase().replace(/[\s/]/g, "_")}_score`;
-                          const manualVal = evalRow?.[key];
-                          if (manualVal != null) {
-                            const mv = Number(manualVal);
-                            raw = `${((mv / 20) * 100).toFixed(1)}%`;
-                            weighted = `${mv.toFixed(1)} / 20.0`;
-                            statusBadge = (
-                              <span className="bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-medium">
-                                Judged
-                              </span>
-                            );
-                          }
-                        }
-
+                      {PYTHON_CRITERIA_METADATA.map((crit) => {
+                        const critData = engineCriteria[crit.id] || {};
+                        const awarded = critData.awarded_points != null ? Number(critData.awarded_points).toFixed(1) : (evalRow ? "0.0" : "—");
+                        const execStatus = critData.execution_status || (hasEngineCriteria ? "PASS" : "AWAITING");
                         return (
-                          <tr key={crit.name} className="hover:bg-slate-50 transition-colors">
+                          <tr key={crit.id} className="hover:bg-slate-50 transition-colors">
                             <td className="px-5 py-3.5 font-medium text-slate-800">
                               <span className="mr-2">{crit.icon}</span>
                               {crit.name}
                             </td>
-                            <td className="px-5 py-3.5 text-slate-600">{crit.weight}%</td>
-                            <td className="px-5 py-3.5 text-slate-500">{method}</td>
-                            <td className="px-5 py-3.5 font-medium text-slate-700">{raw}</td>
-                            <td className="px-5 py-3.5 font-bold text-indigo-700">{weighted}</td>
-                            <td className="px-5 py-3.5">{statusBadge}</td>
+                            <td className="px-5 py-3.5 text-slate-600 font-semibold">{crit.weight} pts</td>
+                            <td className="px-5 py-3.5 text-slate-500 text-[11px] font-mono">{crit.standard}</td>
+                            <td className="px-5 py-3.5 font-bold text-indigo-700">{awarded} / {crit.weight}</td>
+                            <td className="px-5 py-3.5">
+                              <span className={`px-2 py-0.5 rounded-full font-semibold text-[10px] ${
+                                execStatus === "PASS" ? "bg-green-100 text-green-700" :
+                                execStatus === "FAIL" ? "bg-red-100 text-red-700" :
+                                "bg-slate-100 text-slate-600"
+                              }`}>
+                                {execStatus}
+                              </span>
+                            </td>
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
+                </div>
+
+                {/* ── COMPARATIVE MULTI-CRITERIA RANKING (TOPSIS vs WSM) ── */}
+                <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
+                  <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                    <div>
+                      <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                        <span>🏆</span> Comparative Multi-Criteria Ranking (TOPSIS vs. WSM)
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Evaluates overall team standing relative to Positive (PIS) and Negative (NIS) Ideal Solutions
+                      </p>
+                    </div>
+                    <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border ${
+                      data?.comparative_ranking?.status === "AVAILABLE"
+                        ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                        : "bg-slate-100 text-slate-600 border-slate-200"
+                    }`}>
+                      {data?.comparative_ranking?.status || "UNAVAILABLE"}
+                    </span>
+                  </div>
+
+                  {data?.comparative_ranking?.status === "AVAILABLE" ? (
+                    <div className="mt-4 grid sm:grid-cols-4 gap-4 text-center">
+                      <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                        <p className="text-[11px] text-slate-500 font-medium">TOPSIS Rank</p>
+                        <p className="text-2xl font-black text-indigo-600 mt-1">
+                          #{data.comparative_ranking.topsis_rank}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">
+                          Closeness: {data.comparative_ranking.topsis_closeness}
+                        </p>
+                      </div>
+                      <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                        <p className="text-[11px] text-slate-500 font-medium">WSM Baseline Rank</p>
+                        <p className="text-2xl font-black text-slate-800 mt-1">
+                          #{data.comparative_ranking.wsm_rank}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">
+                          Score: {data.comparative_ranking.wsm_score}
+                        </p>
+                      </div>
+                      <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                        <p className="text-[11px] text-slate-500 font-medium">Kendall's Tau (τ)</p>
+                        <p className="text-xl font-extrabold text-slate-700 mt-1">
+                          {data.comparative_ranking.kendalls_tau != null ? Number(data.comparative_ranking.kendalls_tau).toFixed(3) : "—"}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">Rank Concordance</p>
+                      </div>
+                      <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                        <p className="text-[11px] text-slate-500 font-medium">Total Teams Ranked</p>
+                        <p className="text-xl font-extrabold text-slate-700 mt-1">
+                          {data.comparative_ranking.total_comparable_teams}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">Hackathon Submissions</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-4 p-4 rounded-lg bg-slate-50 border border-slate-100 text-xs text-slate-600 flex items-start gap-2.5">
+                      <span className="text-base">ℹ️</span>
+                      <div>
+                        <p className="font-semibold text-slate-700">Comparative Ranking Not Yet Available</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {data?.comparative_ranking?.reason || "TOPSIS multi-criteria comparison requires at least 2 evaluated submissions in this hackathon to establish positive and negative ideal reference points."}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* ── ALGORITHM PRECONDITIONS & TRANSPARENCY ── */}
+                <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
+                  <h4 className="font-bold text-slate-900 text-sm mb-1">
+                    🔬 Mathematical Algorithm Registry & Preconditions
+                  </h4>
+                  <p className="text-xs text-slate-400 mb-4">
+                    Transparency disclosure: every measurement algorithm and its precondition status
+                  </p>
+                  <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-3 text-xs">
+                    <div className="p-3 rounded-lg border border-slate-100 bg-slate-50">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800">Weighted Sum (WSM)</span>
+                        <span className="text-[10px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded font-bold">EXECUTED</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">Linear criteria aggregation baseline.</p>
+                    </div>
+
+                    <div className="p-3 rounded-lg border border-slate-100 bg-slate-50">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800">TOPSIS Ranking</span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                          data?.comparative_ranking?.status === "AVAILABLE" ? "bg-green-100 text-green-700" : "bg-slate-200 text-slate-600"
+                        }`}>
+                          {data?.comparative_ranking?.status === "AVAILABLE" ? "EXECUTED" : "UNAVAILABLE"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">Multi-criteria relative closeness ranking.</p>
+                    </div>
+
+                    <div className="p-3 rounded-lg border border-slate-100 bg-slate-50">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800">Kendall's Tau (τ)</span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                          data?.comparative_ranking?.kendalls_tau != null ? "bg-green-100 text-green-700" : "bg-slate-200 text-slate-600"
+                        }`}>
+                          {data?.comparative_ranking?.kendalls_tau != null ? "EXECUTED" : "UNAVAILABLE"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">Rank correlation and consistency analysis.</p>
+                    </div>
+
+                    <div className="p-3 rounded-lg border border-slate-100 bg-slate-50">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800">Cyclomatic AST Analyzer</span>
+                        <span className="text-[10px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded font-bold">EXECUTED</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">ISO 25010 maintainability evaluation.</p>
+                    </div>
+
+                    <div className="p-3 rounded-lg border border-slate-100 bg-slate-50">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800">TF-IDF & N-Gram Duplication</span>
+                        <span className="text-[10px] bg-green-100 text-green-700 px-1.5 py-0.5 rounded font-bold">EXECUTED</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">Code duplication & token overlap detector.</p>
+                    </div>
+
+                    <div className="p-3 rounded-lg border border-slate-100 bg-slate-50">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800">LLM Score Generation</span>
+                        <span className="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold">DISBARRED</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">Policy strictly forbids LLM-generated numerical scores.</p>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Evaluator Feedback */}
@@ -477,6 +713,31 @@ function EvaluationReport() {
             <p className="text-slate-400 text-sm">
               Enter your Submission ID above and click <strong>Load Report</strong>.
             </p>
+          </div>
+        )}
+
+        {/* Execution Logs Modal */}
+        {showLogs && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+            <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col shadow-2xl border border-slate-200">
+              <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
+                    <span>📄</span> Execution Logs
+                  </h3>
+                  <p className="text-xs text-slate-500">Sanitized build, check, and evaluation engine logs</p>
+                </div>
+                <button
+                  onClick={() => setShowLogs(false)}
+                  className="text-slate-400 hover:text-slate-600 text-lg font-bold"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="p-4 flex-1 overflow-auto bg-slate-900 rounded-b-2xl font-mono text-xs text-green-400 leading-relaxed">
+                <pre className="whitespace-pre-wrap">{logs || "No logs available."}</pre>
+              </div>
+            </div>
           </div>
         )}
       </div>

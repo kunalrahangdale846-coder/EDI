@@ -4,15 +4,13 @@ import { api } from "../services/api.js";
 import { ROLES } from "../utils/constants.js";
 
 const ALL_CRITERIA = [
-  { name: "Functionality", weight: 30, key: "functionality_weighted", rawKey: "functionality_raw", icon: "⚡", active: true },
-  { name: "Code Quality", weight: 15, key: "code_quality_weighted", rawKey: "code_quality_raw", icon: "🔍", active: true },
-  { name: "Performance", weight: 10, icon: "🚀" },
-  { name: "Database Design", weight: 10, icon: "🗃️" },
-  { name: "Documentation", weight: 10, icon: "📄" },
-  { name: "Innovation", weight: 10, icon: "💡" },
-  { name: "Security", weight: 5, icon: "🔒" },
-  { name: "UI/UX", weight: 5, icon: "🎨" },
-  { name: "Presentation", weight: 5, icon: "🎤" },
+  { id: "functional_correctness", name: "Functional Correctness & Feature Completion", weight: 35, icon: "⚡", active: true },
+  { id: "build_execution", name: "Build & Execution", weight: 15, icon: "🛠️", active: true },
+  { id: "reliability_testing", name: "Reliability & Testing", weight: 15, icon: "🧪", active: true },
+  { id: "performance_resource", name: "Performance & Resource Use", weight: 10, icon: "🚀", active: true },
+  { id: "security_checks", name: "Security & Vulnerability Analysis", weight: 10, icon: "🛡️", active: true },
+  { id: "code_quality_maintainability", name: "Code Quality & Maintainability", weight: 10, icon: "🔍", active: true },
+  { id: "documentation_setup", name: "Documentation & Setup", weight: 5, icon: "📚", active: true },
 ];
 
 function StudentProfile({ user }) {
@@ -28,6 +26,14 @@ function StudentProfile({ user }) {
   const best = profile?.participations?.filter((p) => p.final_score != null)
     .sort((a, b) => Number(b.final_score) - Number(a.final_score))[0];
 
+  let bestCriteria = {};
+  if (best?.details_json) {
+    try {
+      const parsed = JSON.parse(best.details_json);
+      bestCriteria = parsed?.criteria || {};
+    } catch {}
+  }
+
   if (error) return <div className="text-red-600 text-sm">{error}</div>;
   if (!profile) return <div className="text-slate-400 text-sm">Loading profile...</div>;
 
@@ -37,46 +43,40 @@ function StudentProfile({ user }) {
       {best && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
           <h3 className="text-sm font-semibold text-slate-700 mb-4">Best Evaluation Score</h3>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-4 text-center">
-              <p className="text-2xl font-bold text-indigo-700">{Number(best.final_score).toFixed(1)}</p>
-              <p className="text-xs text-indigo-500 mt-1">Total /100</p>
+              <p className="text-3xl font-bold text-indigo-700">{Number(best.final_score).toFixed(1)}</p>
+              <p className="text-xs text-indigo-500 mt-1">Total Score / 100</p>
             </div>
-            {best.functionality_weighted != null && (
-              <div className="bg-green-50 border border-green-100 rounded-xl p-4 text-center">
-                <p className="text-2xl font-bold text-green-700">{Number(best.functionality_weighted).toFixed(1)}</p>
-                <p className="text-xs text-green-500 mt-1">Functionality /30</p>
-              </div>
-            )}
-            {best.code_quality_weighted != null && (
-              <div className="bg-blue-50 border border-blue-100 rounded-xl p-4 text-center">
-                <p className="text-2xl font-bold text-blue-700">{Number(best.code_quality_weighted).toFixed(1)}</p>
-                <p className="text-xs text-blue-500 mt-1">Code Quality /15</p>
-              </div>
-            )}
+            <div className="bg-green-50 border border-green-100 rounded-xl p-4 text-center flex flex-col justify-center">
+              <p className="text-sm font-bold text-green-700">7 Criteria Auto-Evaluated</p>
+              <p className="text-xs text-green-600 mt-1">Python Evaluation Engine v2.0.0</p>
+            </div>
           </div>
 
           {/* Criteria bars */}
           <div className="mt-5 space-y-3">
             {ALL_CRITERIA.map((c) => {
-              const weighted = c.key ? Number(best[c.key] ?? 0) : null;
-              const pct = weighted != null && c.weight > 0 ? (weighted / c.weight) * 100 : 0;
+              const critData = bestCriteria[c.id];
+              const weighted = critData?.awarded_points != null ? Number(critData.awarded_points) : null;
+              const maxPts = critData?.max_points != null ? Number(critData.max_points) : c.weight;
+              const pct = weighted != null && maxPts > 0 ? (weighted / maxPts) * 100 : 0;
               return (
-                <div key={c.name} className="flex items-center gap-3 text-xs">
+                <div key={c.id} className="flex items-center gap-3 text-xs">
                   <span className="w-4 shrink-0">{c.icon}</span>
-                  <span className="w-32 shrink-0 text-slate-600">{c.name}</span>
+                  <span className="w-48 shrink-0 text-slate-600 truncate">{c.name}</span>
                   <div className="flex-1 bg-slate-100 rounded-full h-2">
-                    {c.active && weighted != null ? (
+                    {weighted != null ? (
                       <div
-                        className={`h-2 rounded-full ${c.name === "Functionality" ? "bg-green-500" : "bg-blue-500"}`}
+                        className="h-2 rounded-full bg-indigo-500"
                         style={{ width: `${Math.min(pct, 100)}%` }}
                       />
                     ) : (
                       <div className="h-2 rounded-full bg-slate-200 w-0" />
                     )}
                   </div>
-                  <span className="w-16 text-right text-slate-500 shrink-0">
-                    {c.active && weighted != null ? `${weighted.toFixed(1)}/${c.weight}` : `—/${c.weight}`}
+                  <span className="w-20 text-right text-slate-500 shrink-0 font-medium">
+                    {weighted != null ? `${weighted.toFixed(1)} / ${maxPts}` : `— / ${c.weight}`}
                   </span>
                 </div>
               );
@@ -111,8 +111,8 @@ function StudentProfile({ user }) {
                       <p className="font-bold text-indigo-700">{Number(p.final_score).toFixed(1)}<span className="text-slate-400 font-normal text-xs">/100</span></p>
                     ) : (
                       <span className={`text-xs px-2 py-0.5 rounded-full ${
-                        p.submission_status === "EVALUATED" ? "bg-green-100 text-green-600"
-                          : p.submission_status === "EVALUATION_FAILED" ? "bg-red-100 text-red-600"
+                        p.submission_status === "EVALUATED" || p.submission_status === "COMPLETED" ? "bg-green-100 text-green-600"
+                          : p.submission_status === "EVALUATION_FAILED" || p.submission_status === "FAILED" ? "bg-red-100 text-red-600"
                           : "bg-slate-100 text-slate-500"
                       }`}>
                         {p.submission_status || "Not submitted"}
@@ -181,23 +181,23 @@ function Profile() {
         <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm mb-8">
           <div className="flex items-center gap-5">
             <div className="w-16 h-16 bg-indigo-100 rounded-full flex items-center justify-center shrink-0">
-              <span className="text-2xl font-bold text-indigo-700">{user.name?.charAt(0).toUpperCase()}</span>
+              <span className="text-2xl font-bold text-indigo-700">{user?.name?.charAt(0).toUpperCase()}</span>
             </div>
             <div>
-              <h1 className="text-xl font-bold text-slate-900">{user.name}</h1>
-              <p className="text-sm text-slate-500 mt-0.5">{user.email}</p>
-              {user.college && <p className="text-xs text-slate-400 mt-0.5">🏫 {user.college}</p>}
+              <h1 className="text-xl font-bold text-slate-900">{user?.name}</h1>
+              <p className="text-sm text-slate-500 mt-0.5">{user?.email}</p>
+              {user?.college && <p className="text-xs text-slate-400 mt-0.5">🏫 {user.college}</p>}
               <span className={`mt-2 inline-block text-xs px-3 py-1 rounded-full font-medium ${
-                user.role === ROLES.ORGANIZER ? "bg-purple-100 text-purple-700" : "bg-indigo-100 text-indigo-700"
+                user?.role === ROLES.ORGANIZER ? "bg-purple-100 text-purple-700" : "bg-indigo-100 text-indigo-700"
               }`}>
-                {user.role === ROLES.ORGANIZER ? "🎯 Organizer" : "🎓 Student"}
+                {user?.role === ROLES.ORGANIZER ? "🎯 Organizer" : "🎓 Student"}
               </span>
             </div>
           </div>
         </div>
 
         {/* Role-specific content */}
-        {user.role === ROLES.ORGANIZER ? (
+        {user?.role === ROLES.ORGANIZER ? (
           <OrganizerProfile user={user} />
         ) : (
           <StudentProfile user={user} />

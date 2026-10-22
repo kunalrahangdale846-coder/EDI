@@ -13,8 +13,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, model_validator
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from typing import Optional
 from .database import BASE_DIR, connection, engine, execute, fetch_all, fetch_one
 from .evaluation import run_cpp_evaluator
+from .artifact_manager import (
+    MAX_UPLOAD_BYTES,
+    ArtifactError,
+    validate_and_normalize_github_url,
+    validate_zip_file,
+)
+from .evaluation_queue import enqueue_evaluation, is_submission_evaluating
 
 import tempfile
 
@@ -27,9 +35,7 @@ WORKSPACE_DIR = Path(os.environ.get("EVALUATION_WORKSPACE", str(DEFAULT_WORKSPAC
 
 DEFAULT_UPLOADS = Path(tempfile.gettempdir()) / "devcollab_uploads"
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", str(DEFAULT_UPLOADS)))
-LOCAL_UPLOADS = Path(BASE_DIR) / "uploads"
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 JWT_SECRET = os.environ.get("JWT_SECRET", "development-only-change-me")
 
 app = FastAPI(title="DevCollab Pro API")
@@ -418,7 +424,8 @@ async def upload_submission(
             size += len(chunk)
             if size > MAX_UPLOAD_BYTES:
                 target.unlink(missing_ok=True)
-                raise HTTPException(413, "ZIP file must be 50 MB or smaller")
+                max_size_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
+                raise HTTPException(413, f"ZIP file must be {max_size_mb} MB or smaller")
             output.write(chunk)
     try:
         with zipfile.ZipFile(target) as archive:
@@ -761,7 +768,12 @@ def select_team_problem(team_id: int, selection: ProblemSelectionCreate, user: d
 
 
 @app.post("/api/hackathons/{hackathon_id}/submissions", status_code=201)
-async def create_workflow_submission(hackathon_id: int, file: UploadFile = File(...), user: dict = Depends(current_user)):
+async def create_workflow_submission(
+    hackathon_id: int,
+    file: Optional[UploadFile] = File(None),
+    github_url: Optional[str] = Form(None),
+    user: dict = Depends(current_user)
+):
     hackathon = fetch_one("SELECT id, registration_deadline, end_date, status FROM hackathons WHERE id = :id", {"id": hackathon_id})
     if not hackathon or hackathon["status"] == "CLOSED":
         raise HTTPException(400, "submissions are not open for this hackathon")
@@ -776,71 +788,79 @@ async def create_workflow_submission(hackathon_id: int, file: UploadFile = File(
     )
     if not membership:
         raise HTTPException(403, "join a team and select a problem before submitting")
-    if not file.filename or not file.filename.lower().endswith(".zip"):
-        raise HTTPException(400, "only ZIP project files are accepted")
+
+    has_file = file is not None and bool(file.filename)
+    has_github = bool(github_url and github_url.strip())
+
+    if not has_file and not has_github:
+        raise HTTPException(400, "Please provide either a project ZIP file or a public GitHub repository URL.")
+    if has_file and has_github:
+        raise HTTPException(400, "Please provide either a ZIP file or a GitHub repository URL, not both.")
+
     submission_id = f"SUB-{hackathon_id:03d}-{uuid.uuid4().hex[:8].upper()}"
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    target = UPLOAD_DIR / f"{submission_id}.zip"
-    size = 0
-    with target.open("wb") as output:
-        while chunk := await file.read(1024 * 1024):
-            size += len(chunk)
-            if size > MAX_UPLOAD_BYTES:
-                target.unlink(missing_ok=True)
-                raise HTTPException(413, "ZIP file must be 50 MB or smaller")
-            output.write(chunk)
-    try:
-        with zipfile.ZipFile(target) as archive:
-            if not archive.namelist():
-                raise HTTPException(400, "ZIP file is empty")
-            if any(Path(name).is_absolute() or ".." in Path(name).parts for name in archive.namelist()):
-                raise HTTPException(400, "ZIP contains an unsafe path")
-    except zipfile.BadZipFile as error:
-        target.unlink(missing_ok=True)
-        raise HTTPException(400, "invalid ZIP file") from error
+    stored_file_path = None
+    stored_file_name = None
+    stored_repo_url = None
+
+    if has_github:
+        try:
+            normalized_url, _ = validate_and_normalize_github_url(github_url)
+            stored_repo_url = normalized_url
+        except ArtifactError as ae:
+            raise HTTPException(400, str(ae)) from ae
+    else:
+        if not file.filename.lower().endswith(".zip"):
+            raise HTTPException(400, "only ZIP project files are accepted")
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        target = UPLOAD_DIR / f"{submission_id}.zip"
+        size = 0
+        with target.open("wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    target.unlink(missing_ok=True)
+                    max_size_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
+                    raise HTTPException(413, f"ZIP file must be {max_size_mb} MB or smaller")
+                output.write(chunk)
+        try:
+            validate_zip_file(target)
+        except ArtifactError as ae:
+            target.unlink(missing_ok=True)
+            raise HTTPException(400, str(ae)) from ae
+
+        stored_file_path = str(target)
+        stored_file_name = file.filename
+
     result = execute(
         """INSERT INTO workflow_submissions
-           (submission_id, hackathon_id, problem_statement_id, team_id, submitted_by, file_path, file_name)
-           VALUES (:submission_id, :hackathon_id, :problem_id, :team_id, :submitted_by, :file_path, :file_name)""",
-        {"submission_id": submission_id, "hackathon_id": hackathon_id,
-         "problem_id": membership["problem_statement_id"], "team_id": membership["team_db_id"],
-         "submitted_by": user["user_id"], "file_path": str(target), "file_name": file.filename},
+           (submission_id, hackathon_id, problem_statement_id, team_id, submitted_by,
+            file_path, file_name, repository_url, submission_status)
+           VALUES (:submission_id, :hackathon_id, :problem_id, :team_id, :submitted_by,
+                   :file_path, :file_name, :repository_url, 'QUEUED')""",
+        {
+            "submission_id": submission_id,
+            "hackathon_id": hackathon_id,
+            "problem_id": membership["problem_statement_id"],
+            "team_id": membership["team_db_id"],
+            "submitted_by": user["user_id"],
+            "file_path": stored_file_path,
+            "file_name": stored_file_name,
+            "repository_url": stored_repo_url,
+        },
     )
+
     submission = dict(fetch_one("SELECT * FROM workflow_submissions WHERE id = :id", {"id": result["lastrowid"]}))
-    execute("UPDATE workflow_submissions SET submission_status = 'EVALUATING' WHERE id = :id", {"id": submission["id"]})
-    workspace = WORKSPACE_DIR / str(submission["id"])
-    try:
-        if workspace.exists():
-            shutil.rmtree(workspace)
-        workspace.mkdir(parents=True, exist_ok=True)
-        extracted_size = 0
-        with zipfile.ZipFile(target) as archive:
-            for member in archive.infolist():
-                if Path(member.filename).is_absolute() or ".." in Path(member.filename).parts:
-                    raise HTTPException(400, "ZIP contains an unsafe path")
-                extracted_size += member.file_size
-                if extracted_size > 200 * 1024 * 1024:
-                    raise HTTPException(413, "extracted project is too large")
-            archive.extractall(workspace)
-        result = evaluate_workflow_submission(submission, workspace)
-        stored = store_workflow_evaluation(submission, result)
-        return {**submission, **stored}
-    except HTTPException:
-        execute("UPDATE workflow_submissions SET submission_status = 'EVALUATION_FAILED' WHERE id = :id", {"id": submission["id"]})
-        raise
-    except Exception as error:
-        execute("UPDATE workflow_submissions SET submission_status = 'EVALUATION_FAILED' WHERE id = :id", {"id": submission["id"]})
-        print(f"workflow evaluation failed: {error.__class__.__name__}")
-        raise HTTPException(422, "evaluation failed; the submission was stored") from error
-    finally:
-        if workspace.exists():
-            shutil.rmtree(workspace, ignore_errors=True)
+
+    # Enqueue evaluation asynchronously; does not block or fabricate completion
+    enqueue_evaluation(submission["id"], WORKSPACE_DIR)
+
+    return submission
 
 
 @app.get("/api/student/submissions")
 def student_workflow_submissions(user: dict = Depends(current_user)):
     return fetch_all(
-        """SELECT ws.id, ws.submission_id, ws.submission_status, ws.file_name, ws.submitted_at,
+        """SELECT ws.id, ws.submission_id, ws.submission_status, ws.file_name, ws.repository_url, ws.commit_sha, ws.error_message, ws.submitted_at,
            h.name AS hackathon_name, h.contest_id, wt.team_id, wt.team_name,
            ps.problem_id, ps.title AS problem_title,
            we.total_score, we.functionality_raw, we.functionality_weighted,
@@ -871,7 +891,18 @@ def student_workflow_evaluation(submission_id: int, user: dict = Depends(current
            ORDER BY id DESC LIMIT 1""",
         {"submission_id": submission_id},
     )
-    return {"submission_id": submission["submission_id"], "status": submission["submission_status"], "evaluation": evaluation}
+    eval_dict = dict(evaluation) if evaluation else None
+    if eval_dict and user.get("role") != "ORGANIZER":
+        eval_dict.pop("private_notes", None)
+
+    return {
+        "submission_id": submission["submission_id"],
+        "status": submission["submission_status"],
+        "repository_url": submission.get("repository_url"),
+        "commit_sha": submission.get("commit_sha"),
+        "error_message": submission.get("error_message"),
+        "evaluation": eval_dict,
+    }
 
 
 @app.post("/api/organizer/evaluations/{submission_id}", status_code=201)
@@ -886,19 +917,56 @@ def create_workflow_evaluation(submission_id: int, evaluation: OrganizerEvaluati
     scores = [evaluation.innovation_score, evaluation.technical_score, evaluation.impact_score, evaluation.feasibility_score, evaluation.presentation_score]
     if any(score is not None and (score < 0 or score > 20) for score in scores):
         raise HTTPException(400, "each evaluation score must be between 0 and 20")
-    total = sum(score or 0 for score in scores)
-    functionality = fetch_one("SELECT functionality_raw, functionality_weighted FROM workflow_evaluations WHERE submission_id = :submission_id ORDER BY id DESC LIMIT 1", {"submission_id": submission_id})
-    result = execute(
-        """INSERT INTO workflow_evaluations
-           (submission_id, evaluator_id, innovation_score, technical_score, impact_score, feasibility_score, presentation_score, total_score, feedback, private_notes)
-           VALUES (:submission_id, :evaluator_id, :innovation, :technical, :impact, :feasibility, :presentation, :total, :feedback, :private_notes)""",
-        {"submission_id": submission_id, "evaluator_id": user["user_id"], "innovation": evaluation.innovation_score,
-         "technical": evaluation.technical_score, "impact": evaluation.impact_score,
-         "feasibility": evaluation.feasibility_score, "presentation": evaluation.presentation_score,
-         "total": total, "feedback": evaluation.feedback, "private_notes": evaluation.private_notes},
+    manual_total = sum(score or 0 for score in scores)
+
+    existing = fetch_one(
+        "SELECT * FROM workflow_evaluations WHERE submission_id = :submission_id ORDER BY id DESC LIMIT 1",
+        {"submission_id": submission_id}
     )
-    execute("UPDATE workflow_submissions SET submission_status = 'EVALUATED' WHERE id = :submission_id", {"submission_id": submission_id})
-    return {"evaluation_id": result["lastrowid"], "total_score": total}
+
+    if existing:
+        auto_func = float(existing.get("functionality_weighted") or 0.0)
+        auto_cq = float(existing.get("code_quality_weighted") or 0.0)
+        total = round(auto_func + auto_cq + manual_total, 2)
+        execute(
+            """UPDATE workflow_evaluations
+               SET evaluator_id = :evaluator_id,
+                   innovation_score = :innovation, technical_score = :technical,
+                   impact_score = :impact, feasibility_score = :feasibility,
+                   presentation_score = :presentation, total_score = :total,
+                   feedback = :feedback, private_notes = :private_notes
+               WHERE id = :id""",
+            {
+                "id": existing["id"],
+                "evaluator_id": user["user_id"],
+                "innovation": evaluation.innovation_score,
+                "technical": evaluation.technical_score,
+                "impact": evaluation.impact_score,
+                "feasibility": evaluation.feasibility_score,
+                "presentation": evaluation.presentation_score,
+                "total": total,
+                "feedback": evaluation.feedback or existing.get("feedback") or "",
+                "private_notes": evaluation.private_notes or "",
+            }
+        )
+        eval_id = existing["id"]
+    else:
+        total = round(manual_total, 2)
+        result = execute(
+            """INSERT INTO workflow_evaluations
+               (submission_id, evaluator_id, innovation_score, technical_score, impact_score, feasibility_score, presentation_score, total_score, feedback, private_notes)
+               VALUES (:submission_id, :evaluator_id, :innovation, :technical, :impact, :feasibility, :presentation, :total, :feedback, :private_notes)""",
+            {
+                "submission_id": submission_id, "evaluator_id": user["user_id"], "innovation": evaluation.innovation_score,
+                "technical": evaluation.technical_score, "impact": evaluation.impact_score,
+                "feasibility": evaluation.feasibility_score, "presentation": evaluation.presentation_score,
+                "total": total, "feedback": evaluation.feedback, "private_notes": evaluation.private_notes
+            },
+        )
+        eval_id = result["lastrowid"]
+
+    execute("UPDATE workflow_submissions SET submission_status = 'COMPLETED' WHERE id = :submission_id", {"submission_id": submission_id})
+    return {"evaluation_id": eval_id, "total_score": total}
 
 
 @app.get("/api/organizer/hackathons/{hackathon_id}/submissions")
@@ -917,28 +985,233 @@ def organizer_workflow_submissions(hackathon_id: int, user: dict = Depends(requi
     )
 
 
+@app.get("/api/hackathons/{hackathon_id}/leaderboard-status")
+def get_leaderboard_status(hackathon_id: int, user: dict = Depends(require_organizer)):
+    """Get leaderboard publication status and eligibility metrics for hackathon organizer."""
+    hackathon = fetch_one("SELECT * FROM hackathons WHERE id = :id", {"id": hackathon_id})
+    if not hackathon:
+        raise HTTPException(404, "hackathon not found")
+    if hackathon["organizer_id"] != user["user_id"]:
+        raise HTTPException(403, "You are not authorized to manage this hackathon's leaderboard")
+
+    total_subs_row = fetch_one(
+        "SELECT COUNT(*) AS cnt FROM workflow_submissions WHERE hackathon_id = :hid",
+        {"hid": hackathon_id}
+    )
+    total_submissions = total_subs_row["cnt"] if total_subs_row else 0
+
+    completed_row = fetch_one(
+        """SELECT COUNT(*) AS cnt
+           FROM workflow_submissions ws
+           JOIN workflow_evaluations we ON we.submission_id = ws.id
+           WHERE ws.hackathon_id = :hid
+             AND ws.submission_status IN ('COMPLETED', 'EVALUATED')
+             AND we.total_score IS NOT NULL""",
+        {"hid": hackathon_id}
+    )
+    completed_evaluations = completed_row["cnt"] if completed_row else 0
+
+    pending_row = fetch_one(
+        """SELECT COUNT(*) AS cnt
+           FROM workflow_submissions
+           WHERE hackathon_id = :hid
+             AND submission_status IN ('QUEUED', 'PREPARING_ARTIFACT', 'RUNNING_CHECKS', 'AGGREGATING_RESULTS', 'EVALUATING')""",
+        {"hid": hackathon_id}
+    )
+    pending_evaluations = pending_row["cnt"] if pending_row else 0
+
+    failed_row = fetch_one(
+        """SELECT COUNT(*) AS cnt
+           FROM workflow_submissions
+           WHERE hackathon_id = :hid
+             AND submission_status IN ('FAILED', 'TIMEOUT', 'EVALUATION_FAILED')""",
+        {"hid": hackathon_id}
+    )
+    failed_evaluations = failed_row["cnt"] if failed_row else 0
+
+    is_eligible = True
+    eligibility_reason = ""
+    if hackathon["status"] == "DRAFT":
+        is_eligible = False
+        eligibility_reason = "Hackathon is still in DRAFT status. Please publish the hackathon first."
+    elif total_submissions == 0:
+        is_eligible = False
+        eligibility_reason = "No submissions have been registered for this hackathon yet."
+    elif completed_evaluations == 0:
+        is_eligible = False
+        eligibility_reason = "No completed and scored evaluations found. Please evaluate submissions first."
+    elif pending_evaluations > 0:
+        is_eligible = False
+        eligibility_reason = f"There are {pending_evaluations} evaluation job(s) currently running. Please wait for completion before publishing."
+
+    pub_at = None
+    if hackathon.get("leaderboard_published_at"):
+        try:
+            pub_at = hackathon["leaderboard_published_at"].isoformat()
+        except Exception:
+            pub_at = str(hackathon["leaderboard_published_at"])
+
+    return {
+        "hackathon_id": hackathon["id"],
+        "hackathon_name": hackathon["name"],
+        "contest_id": hackathon["contest_id"],
+        "hackathon_status": hackathon["status"],
+        "leaderboard_published": bool(hackathon.get("leaderboard_published")),
+        "leaderboard_published_at": pub_at,
+        # Flat keys for tests and backward compat
+        "total_submissions": total_submissions,
+        "completed_evaluations": completed_evaluations,
+        "pending_evaluations": pending_evaluations,
+        "failed_evaluations": failed_evaluations,
+        "is_eligible": is_eligible,
+        "eligibility_reason": eligibility_reason,
+        # Nested metrics for frontend components
+        "metrics": {
+            "total_submissions": total_submissions,
+            "completed_evaluations": completed_evaluations,
+            "pending_evaluations": pending_evaluations,
+            "failed_evaluations": failed_evaluations,
+        },
+        "can_publish": is_eligible,
+        "publish_blockers": [eligibility_reason] if not is_eligible and eligibility_reason else [],
+    }
+
+
 @app.post("/api/hackathons/{hackathon_id}/publish-leaderboard")
 def publish_leaderboard(hackathon_id: int, user: dict = Depends(require_organizer)):
-    owned = fetch_one("SELECT id FROM hackathons WHERE id = :id AND organizer_id = :organizer_id", {"id": hackathon_id, "organizer_id": user["user_id"]})
-    if not owned:
+    """Validate eligibility, verify ownership, and publish finalized leaderboard."""
+    hackathon = fetch_one("SELECT * FROM hackathons WHERE id = :id", {"id": hackathon_id})
+    if not hackathon:
         raise HTTPException(404, "hackathon not found")
-    execute("UPDATE hackathons SET leaderboard_published = TRUE WHERE id = :id", {"id": hackathon_id})
-    return {"leaderboard_published": True}
+    if hackathon["organizer_id"] != user["user_id"]:
+        raise HTTPException(403, "You are not authorized to publish this hackathon's leaderboard")
+
+    if hackathon["status"] == "DRAFT":
+        raise HTTPException(400, "Cannot publish leaderboard for a draft hackathon. Publish the hackathon first.")
+
+    completed_row = fetch_one(
+        """SELECT COUNT(*) AS cnt
+           FROM workflow_submissions ws
+           JOIN workflow_evaluations we ON we.submission_id = ws.id
+           WHERE ws.hackathon_id = :hid
+             AND ws.submission_status IN ('COMPLETED', 'EVALUATED')
+             AND we.total_score IS NOT NULL""",
+        {"hid": hackathon_id}
+    )
+    completed_count = completed_row["cnt"] if completed_row else 0
+    if completed_count == 0:
+        raise HTTPException(400, "Cannot publish leaderboard: No completed and scored evaluations found for this hackathon.")
+
+    pending_row = fetch_one(
+        """SELECT COUNT(*) AS cnt
+           FROM workflow_submissions
+           WHERE hackathon_id = :hid
+             AND submission_status IN ('QUEUED', 'PREPARING_ARTIFACT', 'RUNNING_CHECKS', 'AGGREGATING_RESULTS', 'EVALUATING')""",
+        {"hid": hackathon_id}
+    )
+    pending_count = pending_row["cnt"] if pending_row else 0
+    if pending_count > 0:
+        raise HTTPException(400, f"Cannot publish leaderboard: {pending_count} evaluation(s) are still in progress. Please wait for completion.")
+
+    execute(
+        """UPDATE hackathons
+           SET leaderboard_published = TRUE,
+               leaderboard_published_at = NOW()
+           WHERE id = :id""",
+        {"id": hackathon_id}
+    )
+    updated = fetch_one("SELECT leaderboard_published, leaderboard_published_at FROM hackathons WHERE id = :id", {"id": hackathon_id})
+    pub_at = None
+    if updated and updated.get("leaderboard_published_at"):
+        try:
+            pub_at = updated["leaderboard_published_at"].isoformat()
+        except Exception:
+            pub_at = str(updated["leaderboard_published_at"])
+
+    return {
+        "leaderboard_published": True,
+        "leaderboard_published_at": pub_at,
+        "completed_evaluations": completed_count,
+        "total_ranked_teams": completed_count,
+        "message": "Leaderboard published successfully."
+    }
+
+
+@app.post("/api/hackathons/{hackathon_id}/unpublish-leaderboard")
+def unpublish_leaderboard(hackathon_id: int, user: dict = Depends(require_organizer)):
+    """Authorized organizer can unpublish the leaderboard to revoke student access."""
+    hackathon = fetch_one("SELECT * FROM hackathons WHERE id = :id", {"id": hackathon_id})
+    if not hackathon:
+        raise HTTPException(404, "hackathon not found")
+    if hackathon["organizer_id"] != user["user_id"]:
+        raise HTTPException(403, "You are not authorized to unpublish this hackathon's leaderboard")
+
+    execute(
+        """UPDATE hackathons
+           SET leaderboard_published = FALSE,
+               leaderboard_published_at = NULL
+           WHERE id = :id""",
+        {"id": hackathon_id}
+    )
+    return {
+        "leaderboard_published": False,
+        "leaderboard_published_at": None,
+        "message": "Leaderboard unpublished successfully. Students can no longer view the results."
+    }
 
 
 @app.get("/api/hackathons/{hackathon_id}/leaderboard")
 def workflow_leaderboard(hackathon_id: int, user: dict = Depends(current_user)):
     hackathon = fetch_one("SELECT * FROM hackathons WHERE id = :id", {"id": hackathon_id})
-    if not hackathon or (user["role"] == "PARTICIPANT" and not hackathon["leaderboard_published"]):
+    if not hackathon:
+        raise HTTPException(404, "hackathon not found")
+
+    is_owner_organizer = user.get("role") == "ORGANIZER" and hackathon.get("organizer_id") == user.get("user_id")
+    if not hackathon.get("leaderboard_published") and not is_owner_organizer:
         raise HTTPException(404, "leaderboard is not published")
-    return fetch_all(
+
+    rows = fetch_all(
         """SELECT DENSE_RANK() OVER (ORDER BY we.total_score DESC, ws.submitted_at ASC) AS rank_position,
-           wt.team_id, wt.team_name, ps.problem_id, ps.title AS problem_title, we.total_score
-           FROM workflow_evaluations we JOIN workflow_submissions ws ON ws.id = we.submission_id
-           JOIN workflow_teams wt ON wt.id = ws.team_id JOIN problem_statements ps ON ps.id = ws.problem_statement_id
-           WHERE ws.hackathon_id = :hackathon_id ORDER BY rank_position, ws.submitted_at""",
+           wt.team_id, wt.team_name, ps.problem_id, ps.title AS problem_title, we.total_score,
+           we.evaluated_at, we.details_json
+           FROM workflow_evaluations we
+           JOIN workflow_submissions ws ON ws.id = we.submission_id
+           JOIN workflow_teams wt ON wt.id = ws.team_id
+           JOIN problem_statements ps ON ps.id = ws.problem_statement_id
+           WHERE ws.hackathon_id = :hackathon_id
+           ORDER BY rank_position, ws.submitted_at""",
         {"hackathon_id": hackathon_id},
     )
+
+    sanitized_rows = []
+    for r in rows:
+        item = {
+            "rank_position": r["rank_position"],
+            "team_id": r["team_id"],
+            "team_name": r["team_name"],
+            "problem_id": r["problem_id"],
+            "problem_title": r["problem_title"],
+            "total_score": float(r["total_score"]) if r["total_score"] is not None else 0.0,
+            "evaluated_at": r["evaluated_at"].isoformat() if r.get("evaluated_at") else None,
+        }
+        if r.get("details_json"):
+            try:
+                parsed = json.loads(r["details_json"])
+                criteria = parsed.get("criteria", {})
+                item["criteria_summary"] = {
+                    cid: {
+                        "name": c.get("name"),
+                        "awarded_points": c.get("awarded_points"),
+                        "max_points": c.get("max_points"),
+                        "status": c.get("execution_status"),
+                    }
+                    for cid, c in criteria.items()
+                }
+            except Exception:
+                pass
+        sanitized_rows.append(item)
+
+    return sanitized_rows
 
 
 @app.get("/api/hackathons/contest/{contest_id}/leaderboard")
@@ -949,72 +1222,80 @@ def workflow_leaderboard_by_contest(contest_id: str, user: dict = Depends(curren
     return workflow_leaderboard(hackathon["id"], user)
 
 
+@app.get("/api/hackathons/{hackathon_id}/mcda-ranking")
+def get_hackathon_mcda_ranking(hackathon_id: int, user: dict = Depends(current_user)):
+    """Compute multi-criteria TOPSIS + WSM rankings with sensitivity analysis."""
+    from .engine import rank_hackathon_submissions, RUBRIC_DEFINITIONS
+    hackathon = fetch_one("SELECT * FROM hackathons WHERE id = :id", {"id": hackathon_id})
+    if not hackathon:
+        raise HTTPException(404, "hackathon not found")
+    is_owner_organizer = user.get("role") == "ORGANIZER" and hackathon.get("organizer_id") == user.get("user_id")
+    if not hackathon.get("leaderboard_published") and not is_owner_organizer:
+        raise HTTPException(404, "leaderboard is not published")
+
+    rows = fetch_all(
+        """SELECT ws.id, ws.submission_id, wt.team_name, we.total_score, we.details_json
+           FROM workflow_evaluations we
+           JOIN workflow_submissions ws ON ws.id = we.submission_id
+           JOIN workflow_teams wt ON wt.id = ws.team_id
+           WHERE ws.hackathon_id = :hackathon_id""",
+        {"hackathon_id": hackathon_id}
+    )
+
+    submissions = []
+    for r in rows:
+        details = {}
+        if r.get("details_json"):
+            try:
+                details = json.loads(r["details_json"])
+            except Exception:
+                pass
+        criteria_data = details.get("criteria", {})
+        submissions.append({
+            "id": r["id"],
+            "team_name": r["team_name"],
+            "submission_code": r["submission_id"],
+            "total_score": float(r["total_score"] or 0.0),
+            "criteria": criteria_data
+        })
+
+    ranking_data = rank_hackathon_submissions(submissions)
+    return {
+        "hackathon_id": hackathon_id,
+        "submission_count": len(submissions),
+        "rankings": ranking_data,
+        "rubric": RUBRIC_DEFINITIONS
+    }
+
+
 
 @app.get("/api/evaluation-criteria")
 def get_all_evaluation_criteria():
     return fetch_all("SELECT * FROM evaluation_criteria ORDER BY weight DESC, criterion_id ASC")
 
 
-@app.post("/api/submissions/{submission_id}/re-evaluate")
-def re_evaluate_submission(submission_id: str, user: dict = Depends(current_user)):
-    if submission_id.isdigit():
-        sub = fetch_one("SELECT * FROM workflow_submissions WHERE id = :id", {"id": int(submission_id)})
-    else:
-        sub = fetch_one("SELECT * FROM workflow_submissions WHERE submission_id = :id", {"id": submission_id})
-    if not sub:
-        raise HTTPException(404, "submission not found")
-
-    # Resolve ZIP path: try stored path first, then UPLOAD_DIR, then LOCAL_UPLOADS fallback
-    file_path = Path(sub["file_path"]) if sub.get("file_path") else None
-    if not file_path or not file_path.exists():
-        candidate = UPLOAD_DIR / f"{sub['submission_id']}.zip"
-        local_candidate = LOCAL_UPLOADS / f"{sub['submission_id']}.zip"
-        if candidate.exists():
-            file_path = candidate
-        elif local_candidate.exists():
-            file_path = local_candidate
-        else:
-            raise HTTPException(
-                404,
-                f"ZIP not found for {sub['submission_id']}. "
-                f"Checked: {sub.get('file_path')}, {candidate}, {local_candidate}"
-            )
-        # Persist the resolved path so next call finds it directly
-        execute(
-            "UPDATE workflow_submissions SET file_path = :fp WHERE id = :id",
-            {"fp": str(file_path), "id": sub["id"]},
-        )
-
-    # Mark as evaluating
-    execute("UPDATE workflow_submissions SET submission_status = 'EVALUATING' WHERE id = :id", {"id": sub["id"]})
-
-    workspace = WORKSPACE_DIR / str(sub["id"])
-    if workspace.exists():
-        shutil.rmtree(workspace, ignore_errors=True)
-    workspace.mkdir(parents=True, exist_ok=True)
-
-    try:
-        with zipfile.ZipFile(file_path) as archive:
-            archive.extractall(workspace)
-        result = evaluate_workflow_submission(sub, workspace)
-        stored = store_workflow_evaluation(sub, result)
-        return {**dict(sub), **stored}
-    except HTTPException:
-        execute("UPDATE workflow_submissions SET submission_status = 'EVALUATION_FAILED' WHERE id = :id", {"id": sub["id"]})
-        raise
-    except Exception as exc:
-        execute("UPDATE workflow_submissions SET submission_status = 'EVALUATION_FAILED' WHERE id = :id", {"id": sub["id"]})
-        raise HTTPException(422, f"Re-evaluation failed: {exc}") from exc
-    finally:
-        if workspace.exists():
-            shutil.rmtree(workspace, ignore_errors=True)
+@app.get("/api/rubric")
+def get_rubric_endpoint():
+    """Return the active 7-criterion evaluation rubric definition and version."""
+    from .engine.rubric import RUBRIC_DEFINITIONS, RUBRIC_VERSION
+    return {
+        "version": RUBRIC_VERSION,
+        "criteria": list(RUBRIC_DEFINITIONS.values()),
+        "total_weight": sum(c["weight"] for c in RUBRIC_DEFINITIONS.values()),
+    }
 
 
-@app.get("/api/workflow-submissions/{submission_id}/report")
-def get_workflow_submission_report(submission_id: str, user: dict = Depends(current_user)):
-    if submission_id.isdigit():
+def get_workflow_submission_for_user(submission_id: str | int, user: dict) -> dict:
+    """
+    Retrieve workflow submission with strict authorization check:
+    - User must be the organizer of the hackathon OR
+    - User must be a member of the team that submitted the project (or the submitter).
+    Unauthorized access raises 403 Forbidden.
+    """
+    if str(submission_id).isdigit():
         sub = fetch_one(
-            """SELECT ws.*, wt.team_name, wt.team_id AS team_code, ps.problem_id, ps.title AS problem_title, ps.description AS problem_desc, h.name AS hackathon_name, h.contest_id
+            """SELECT ws.*, wt.team_name, wt.team_id AS team_code, ps.problem_id, ps.title AS problem_title, ps.description AS problem_desc,
+                      h.name AS hackathon_name, h.contest_id, h.organizer_id
                FROM workflow_submissions ws
                JOIN workflow_teams wt ON wt.id = ws.team_id
                JOIN problem_statements ps ON ps.id = ws.problem_statement_id
@@ -1024,21 +1305,199 @@ def get_workflow_submission_report(submission_id: str, user: dict = Depends(curr
         )
     else:
         sub = fetch_one(
-            """SELECT ws.*, wt.team_name, wt.team_id AS team_code, ps.problem_id, ps.title AS problem_title, ps.description AS problem_desc, h.name AS hackathon_name, h.contest_id
+            """SELECT ws.*, wt.team_name, wt.team_id AS team_code, ps.problem_id, ps.title AS problem_title, ps.description AS problem_desc,
+                      h.name AS hackathon_name, h.contest_id, h.organizer_id
                FROM workflow_submissions ws
                JOIN workflow_teams wt ON wt.id = ws.team_id
                JOIN problem_statements ps ON ps.id = ws.problem_statement_id
                JOIN hackathons h ON h.id = ws.hackathon_id
                WHERE ws.submission_id = :id""",
-            {"id": submission_id},
+            {"id": str(submission_id)},
         )
     if not sub:
         raise HTTPException(404, "submission not found")
+
+    # Organizer authorization
+    if user.get("role") == "ORGANIZER" and sub["organizer_id"] == user.get("user_id"):
+        return dict(sub)
+
+    # Student / Team authorization
+    is_member = fetch_one(
+        "SELECT id FROM workflow_team_members WHERE team_id = :team_id AND student_id = :student_id",
+        {"team_id": sub["team_id"], "student_id": user["user_id"]}
+    )
+    if is_member or sub["submitted_by"] == user["user_id"]:
+        return dict(sub)
+
+    raise HTTPException(403, "You do not have permission to view or manage this submission.")
+
+
+@app.post("/api/submissions/{submission_id}/re-evaluate")
+def re_evaluate_submission(submission_id: str, user: dict = Depends(current_user)):
+    sub = get_workflow_submission_for_user(submission_id, user)
+
+    if is_submission_evaluating(sub["id"]):
+        raise HTTPException(409, "Evaluation is already running for this submission.")
+
+    # Strict artifact check: NEVER fall back to local development directories or sample folders!
+    if sub.get("repository_url"):
+        pass  # Remote repository will be freshly cloned
+    elif sub.get("file_path"):
+        fp = Path(sub["file_path"])
+        if not fp.exists():
+            candidate = UPLOAD_DIR / f"{sub['submission_id']}.zip"
+            if candidate.exists():
+                fp = candidate
+                execute("UPDATE workflow_submissions SET file_path = :fp WHERE id = :id", {"fp": str(fp), "id": sub["id"]})
+            else:
+                raise HTTPException(
+                    404,
+                    f"Uploaded artifact for {sub['submission_id']} was not found on disk. "
+                    "Fallback to developer local repository is strictly prohibited. Please re-submit."
+                )
+    else:
+        raise HTTPException(400, "Submission has no artifact file or repository URL.")
+
+    # Enqueue asynchronous evaluation
+    enqueue_evaluation(sub["id"], WORKSPACE_DIR)
+    updated = fetch_one("SELECT * FROM workflow_submissions WHERE id = :id", {"id": sub["id"]})
+    return dict(updated)
+
+
+@app.post("/api/submissions/{submission_id}/cancel")
+def cancel_submission_evaluation(submission_id: str, user: dict = Depends(current_user)):
+    """Cancel a running or queued evaluation job."""
+    sub = get_workflow_submission_for_user(submission_id, user)
+    if sub["submission_status"] in ("COMPLETED", "FAILED", "TIMEOUT", "CANCELLED"):
+        raise HTTPException(400, f"Cannot cancel evaluation with status '{sub['submission_status']}'.")
+
+    from .evaluation_queue import _active_evaluations_lock, _active_evaluations
+    with _active_evaluations_lock:
+        _active_evaluations.discard(sub["id"])
+    execute("UPDATE workflow_submissions SET submission_status = 'CANCELLED', updated_at = NOW() WHERE id = :id", {"id": sub["id"]})
+    return {"status": "CANCELLED", "message": "Evaluation job cancelled successfully."}
+
+
+@app.get("/api/workflow-submissions/{submission_id}/logs")
+def get_workflow_submission_logs(submission_id: str, user: dict = Depends(current_user)):
+    """Retrieve sanitized execution logs with strict authorization."""
+    sub = get_workflow_submission_for_user(submission_id, user)
+    from .artifact_manager import sanitize_message
+    logs = sub.get("evaluation_logs") or ""
+    return {
+        "submission_id": sub["submission_id"],
+        "status": sub["submission_status"],
+        "logs": sanitize_message(logs)
+    }
+
+
+@app.get("/api/workflow-submissions/{submission_id}/artifact")
+def download_workflow_submission_artifact(submission_id: str, user: dict = Depends(current_user)):
+    """Download or retrieve artifact identity with strict authorization."""
+    sub = get_workflow_submission_for_user(submission_id, user)
+    if sub.get("file_path"):
+        fp = Path(sub["file_path"])
+        if fp.exists():
+            from fastapi.responses import FileResponse
+            return FileResponse(
+                path=str(fp),
+                filename=sub["file_name"] or f"{sub['submission_id']}.zip",
+                media_type="application/zip"
+            )
+        raise HTTPException(404, "Artifact file not found on disk.")
+    elif sub.get("repository_url"):
+        return {
+            "type": "GITHUB_REPO",
+            "repository_url": sub["repository_url"],
+            "commit_sha": sub.get("commit_sha")
+        }
+    raise HTTPException(404, "No artifact associated with this submission.")
+
+
+@app.get("/api/workflow-submissions/{submission_id}/report")
+def get_workflow_submission_report(submission_id: str, user: dict = Depends(current_user)):
+    """Retrieve evaluation report with authorization, comparative ranking, and algorithm prerequisites."""
+    sub = get_workflow_submission_for_user(submission_id, user)
+
     eval_row = fetch_one(
         """SELECT * FROM workflow_evaluations WHERE submission_id = :submission_id ORDER BY id DESC LIMIT 1""",
         {"submission_id": sub["id"]},
     )
-    return {"submission": dict(sub), "evaluation": dict(eval_row) if eval_row else None}
+    eval_dict = dict(eval_row) if eval_row else None
+    if eval_dict and user.get("role") != "ORGANIZER":
+        # Protect private notes from student visibility
+        eval_dict.pop("private_notes", None)
+
+    # Comparative ranking (TOPSIS vs WSM) across this hackathon's evaluated submissions
+    comparative = {
+        "status": "UNAVAILABLE",
+        "reason": "Comparative ranking requires at least 2 evaluated submissions in this hackathon."
+    }
+    hackathon_evals = fetch_all(
+        """SELECT ws.id, ws.submission_id, wt.team_name, we.total_score, we.details_json
+           FROM workflow_evaluations we
+           JOIN workflow_submissions ws ON ws.id = we.submission_id
+           JOIN workflow_teams wt ON wt.id = ws.team_id
+           WHERE ws.hackathon_id = :hackathon_id""",
+        {"hackathon_id": sub["hackathon_id"]}
+    )
+    if len(hackathon_evals) >= 2:
+        from .engine import rank_hackathon_submissions
+        subs_data = []
+        for h_row in hackathon_evals:
+            d_json = {}
+            if h_row.get("details_json"):
+                try:
+                    d_json = json.loads(h_row["details_json"])
+                except Exception:
+                    pass
+            subs_data.append({
+                "id": h_row["id"],
+                "team_name": h_row["team_name"],
+                "criteria": d_json.get("criteria", {})
+            })
+        ranks = rank_hackathon_submissions(subs_data)
+        my_wsm = next((x for x in ranks["wsm"] if x["id"] == sub["id"]), None)
+        my_topsis = next((x for x in ranks["topsis"] if x["id"] == sub["id"]), None)
+        if my_wsm and my_topsis:
+            comparative = {
+                "status": "AVAILABLE",
+                "total_comparable_teams": len(subs_data),
+                "wsm_rank": my_wsm["rank"],
+                "wsm_score": round(my_wsm["score"], 4),
+                "topsis_rank": my_topsis["rank"],
+                "topsis_closeness": round(my_topsis["closeness"], 4),
+                "kendalls_tau": ranks.get("tau"),
+                "is_sensitive": ranks.get("sensitivity", {}).get("is_stable") is False if ranks.get("sensitivity") else False
+            }
+
+    # Preconditions status for advanced algorithms
+    algorithm_preconditions = {
+        "wsm": {"status": "EXECUTED", "description": "Baseline weighted sum over evaluated criteria"},
+        "topsis": {
+            "status": "EXECUTED" if comparative["status"] == "AVAILABLE" else "UNAVAILABLE",
+            "reason": None if comparative["status"] == "AVAILABLE" else "Requires at least 2 evaluated submissions in the hackathon."
+        },
+        "kendalls_tau": {
+            "status": "EXECUTED" if comparative.get("kendalls_tau") is not None else "UNAVAILABLE",
+            "reason": None if comparative.get("kendalls_tau") is not None else "Requires multiple comparable rankings."
+        },
+        "ahp": {
+            "status": "NOT_RUN",
+            "reason": "Requires organizer-defined pairwise criterion comparison matrix."
+        },
+        "ml_predictor": {
+            "status": "DISABLED",
+            "reason": "ML gatekeeper requires minimum 100 verified historical samples with ground-truth labels."
+        }
+    }
+
+    return {
+        "submission": dict(sub),
+        "evaluation": eval_dict,
+        "comparative_ranking": comparative,
+        "algorithm_preconditions": algorithm_preconditions
+    }
 
 
 @app.get("/api/hackathons/{hackathon_id}/teams")

@@ -5,18 +5,16 @@ import { ROLES, ROUTES } from "../utils/constants.js";
 import { api } from "../services/api.js";
 
 // ─────────────────────────────────────────────
-// Evaluation criteria with weights
+// 7-Criterion Official Rubric (100 pts total)
 // ─────────────────────────────────────────────
 const ALL_CRITERIA = [
-  { name: "Functionality", weight: 30, key: "functionality_weighted", rawKey: "functionality_raw", active: true, icon: "⚡" },
-  { name: "Code Quality", weight: 15, key: "code_quality_weighted", rawKey: "code_quality_raw", active: true, icon: "🔍" },
-  { name: "Performance", weight: 10, active: false, icon: "🚀" },
-  { name: "Database Design", weight: 10, active: false, icon: "🗃️" },
-  { name: "Documentation", weight: 10, active: false, icon: "📄" },
-  { name: "Innovation", weight: 10, active: false, icon: "💡" },
-  { name: "Security", weight: 5, active: false, icon: "🔒" },
-  { name: "UI/UX", weight: 5, active: false, icon: "🎨" },
-  { name: "Presentation", weight: 5, active: false, icon: "🎤" },
+  { id: "functional_correctness", name: "Functional Correctness & Feature Completion", weight: 35, active: true, icon: "⚡" },
+  { id: "build_execution", name: "Build & Execution", weight: 15, active: true, icon: "🛠️" },
+  { id: "reliability_testing", name: "Reliability & Testing", weight: 15, active: true, icon: "🧪" },
+  { id: "performance_resource", name: "Performance & Resource Use", weight: 10, active: true, icon: "🚀" },
+  { id: "security_checks", name: "Security & Vulnerability Analysis", weight: 10, active: true, icon: "🛡️" },
+  { id: "code_quality_maintainability", name: "Code Quality & Maintainability", weight: 10, active: true, icon: "🔍" },
+  { id: "documentation_setup", name: "Documentation & Setup", weight: 5, active: true, icon: "📚" },
 ];
 
 // ─────────────────────────────────────────────
@@ -36,15 +34,62 @@ function OrganizerView() {
   const [hackathons, setHackathons] = useState([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [actionMsg, setActionMsg] = useState("");
+  const [actionErr, setActionErr] = useState("");
+  const [actionId, setActionId] = useState(null);
 
-  useEffect(() => {
+  const loadHackathons = () => {
     api.getHackathons()
       .then(setHackathons)
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadHackathons();
   }, []);
 
-  const totalSubmissions = hackathons.reduce((s, h) => s + (h.submission_count || 0), 0);
+  const handlePublish = async (hId) => {
+    setActionId(hId);
+    setActionErr("");
+    setActionMsg("");
+    try {
+      const res = await api.publishLeaderboard(hId);
+      setActionMsg(res.message || "Leaderboard published successfully!");
+      setHackathons((prev) =>
+        prev.map((h) =>
+          h.id === hId
+            ? { ...h, leaderboard_published: 1, leaderboard_published_at: res.leaderboard_published_at }
+            : h
+        )
+      );
+    } catch (e) {
+      setActionErr(e.message || "Failed to publish leaderboard.");
+    } finally {
+      setActionId(null);
+    }
+  };
+
+  const handleUnpublish = async (hId) => {
+    setActionId(hId);
+    setActionErr("");
+    setActionMsg("");
+    try {
+      const res = await api.unpublishLeaderboard(hId);
+      setActionMsg(res.message || "Leaderboard unpublished successfully.");
+      setHackathons((prev) =>
+        prev.map((h) =>
+          h.id === hId
+            ? { ...h, leaderboard_published: 0, leaderboard_published_at: null }
+            : h
+        )
+      );
+    } catch (e) {
+      setActionErr(e.message || "Failed to unpublish leaderboard.");
+    } finally {
+      setActionId(null);
+    }
+  };
 
   return (
     <div className="space-y-8">
@@ -61,6 +106,20 @@ function OrganizerView() {
           <span>+</span> Create Hackathon
         </Link>
       </div>
+
+      {actionMsg && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl text-xs flex items-center justify-between">
+          <span>✓ {actionMsg}</span>
+          <button onClick={() => setActionMsg("")} className="font-bold hover:underline">×</button>
+        </div>
+      )}
+
+      {actionErr && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-xl text-xs flex items-center justify-between">
+          <span>⚠️ {actionErr}</span>
+          <button onClick={() => setActionErr("")} className="font-bold hover:underline">×</button>
+        </div>
+      )}
 
       {error && (
         <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{error}</div>
@@ -96,15 +155,17 @@ function OrganizerView() {
         </div>
       ) : hackathons.length > 0 ? (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
-          <div className="px-5 py-4 border-b border-slate-100">
+          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
             <h3 className="font-semibold text-slate-800 text-sm">Your Hackathons</h3>
+            <span className="text-xs text-slate-400">Manage submissions &amp; public leaderboards</span>
           </div>
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-slate-500 text-xs uppercase">
               <tr>
                 <th className="px-5 py-3 text-left">Name</th>
                 <th className="px-5 py-3 text-left">Contest ID</th>
-                <th className="px-5 py-3 text-left">Status</th>
+                <th className="px-5 py-3 text-left">Hackathon Status</th>
+                <th className="px-5 py-3 text-left">Leaderboard</th>
                 <th className="px-5 py-3 text-left">Start Date</th>
                 <th className="px-5 py-3 text-left">Actions</th>
               </tr>
@@ -112,10 +173,14 @@ function OrganizerView() {
             <tbody>
               {hackathons.map((h) => (
                 <tr key={h.id} className="border-t border-slate-100 hover:bg-slate-50 transition-colors">
-                  <td className="px-5 py-3 font-medium text-slate-800">{h.name}</td>
+                  <td className="px-5 py-3 font-medium text-slate-800">
+                    <Link to={`/hackathons/${h.id}`} className="hover:text-indigo-600 hover:underline">
+                      {h.name}
+                    </Link>
+                  </td>
                   <td className="px-5 py-3 text-slate-500 font-mono text-xs">{h.contest_id}</td>
                   <td className="px-5 py-3">
-                    <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium ${
+                    <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium ${
                       h.status === "PUBLISHED"
                         ? "bg-green-100 text-green-700"
                         : h.status === "CLOSED"
@@ -125,16 +190,60 @@ function OrganizerView() {
                       {h.status}
                     </span>
                   </td>
+                  <td className="px-5 py-3">
+                    {h.leaderboard_published ? (
+                      <div className="flex flex-col gap-1 items-start">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
+                          ● LIVE
+                        </span>
+                        {h.leaderboard_published_at && (
+                          <span className="text-[10px] text-slate-400">
+                            {new Date(h.leaderboard_published_at).toLocaleDateString()}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleUnpublish(h.id)}
+                          disabled={actionId === h.id}
+                          className="text-[11px] text-rose-600 hover:text-rose-800 underline font-medium transition-colors"
+                        >
+                          {actionId === h.id ? "Updating..." : "Unpublish"}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-1 items-start">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
+                          ○ UNPUBLISHED
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handlePublish(h.id)}
+                          disabled={actionId === h.id}
+                          className="text-[11px] text-indigo-600 hover:text-indigo-800 underline font-semibold transition-colors"
+                        >
+                          {actionId === h.id ? "Publishing..." : "Publish →"}
+                        </button>
+                      </div>
+                    )}
+                  </td>
                   <td className="px-5 py-3 text-slate-500">
                     {h.start_date ? new Date(h.start_date).toLocaleDateString() : "—"}
                   </td>
                   <td className="px-5 py-3">
-                    <Link
-                      to={ROUTES.EVALUATION_SECTION}
-                      className="text-indigo-600 hover:text-indigo-800 font-medium text-xs"
-                    >
-                      Evaluate Submissions →
-                    </Link>
+                    <div className="flex items-center gap-3">
+                      <Link
+                        to={`/hackathons/${h.id}`}
+                        className="text-slate-600 hover:text-slate-900 font-medium text-xs underline"
+                      >
+                        Manage
+                      </Link>
+                      <Link
+                        to={ROUTES.EVALUATION_SECTION}
+                        className="text-indigo-600 hover:text-indigo-800 font-medium text-xs"
+                      >
+                        Evaluate →
+                      </Link>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -158,23 +267,20 @@ function OrganizerView() {
 // ─────────────────────────────────────────────
 // Student Dashboard
 // ─────────────────────────────────────────────
-function ScoreBar({ label, raw, weighted, maxWeighted, color = "bg-indigo-500" }) {
-  const pct = maxWeighted > 0 ? Math.round((weighted / maxWeighted) * 100) : 0;
+function ScoreBar({ label, weighted, maxWeighted, color = "bg-indigo-500" }) {
+  const pct = maxWeighted > 0 && weighted != null ? Math.round((weighted / maxWeighted) * 100) : 0;
   return (
     <div>
       <div className="flex items-center justify-between text-xs mb-1">
         <span className="text-slate-600 font-medium">{label}</span>
-        <span className="text-slate-500">{weighted?.toFixed(1) ?? "—"} / {maxWeighted}</span>
+        <span className="text-slate-500">{weighted != null ? weighted.toFixed(1) : "—"} / {maxWeighted}</span>
       </div>
       <div className="w-full bg-slate-100 rounded-full h-2">
         <div
           className={`${color} h-2 rounded-full transition-all duration-700`}
-          style={{ width: `${pct}%` }}
+          style={{ width: `${Math.min(pct, 100)}%` }}
         />
       </div>
-      {raw != null && (
-        <p className="text-xs text-slate-400 mt-0.5">Raw score: {raw?.toFixed(1)}%</p>
-      )}
     </div>
   );
 }
@@ -192,6 +298,16 @@ function StudentView() {
   }, []);
 
   const latestEval = participations.find((p) => p.final_score != null);
+
+  // Parse details JSON if present
+  let details = null;
+  let engineCriteria = {};
+  if (latestEval?.details_json) {
+    try {
+      details = JSON.parse(latestEval.details_json);
+      engineCriteria = details?.criteria || {};
+    } catch {}
+  }
 
   return (
     <div className="space-y-8">
@@ -251,11 +367,11 @@ function StudentView() {
                     <td className="px-5 py-3">
                       {p.submission_status ? (
                         <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                          p.submission_status === "EVALUATED"
+                          p.submission_status === "EVALUATED" || p.submission_status === "COMPLETED"
                             ? "bg-green-100 text-green-700"
-                            : p.submission_status === "EVALUATION_FAILED"
+                            : p.submission_status === "EVALUATION_FAILED" || p.submission_status === "FAILED"
                             ? "bg-red-100 text-red-700"
-                            : p.submission_status === "EVALUATING"
+                            : ["EVALUATING", "RUNNING_CHECKS", "PREPARING_ARTIFACT", "QUEUED"].includes(p.submission_status)
                             ? "bg-yellow-100 text-yellow-700"
                             : "bg-blue-100 text-blue-700"
                         }`}>
@@ -275,7 +391,7 @@ function StudentView() {
                     <td className="px-5 py-3">
                       {p.latest_submission_id ? (
                         <Link
-                          to={ROUTES.EVALUATION_REPORT}
+                          to={`${ROUTES.EVALUATION_REPORT}?id=${p.latest_submission_id}`}
                           className="text-indigo-600 hover:text-indigo-800 font-medium text-xs hover:underline flex items-center gap-1"
                         >
                           View Report →
@@ -295,43 +411,53 @@ function StudentView() {
       {/* Evaluation Criteria Breakdown */}
       <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-          <h3 className="font-semibold text-slate-800 text-sm">Evaluation Criteria Breakdown</h3>
+          <div>
+            <h3 className="font-semibold text-slate-800 text-sm">Evaluation Rubric (7 Criteria · 100 pts)</h3>
+            <p className="text-xs text-slate-400">All criteria automated via Python Evaluation Engine v2.0.0</p>
+          </div>
           {latestEval && (
-            <span className="text-xs bg-green-100 text-green-700 px-2 py-1 rounded-full">
+            <span className="text-xs bg-green-100 text-green-700 px-2 py-1 rounded-full font-medium">
               Latest: {Number(latestEval.final_score).toFixed(1)} / 100
             </span>
           )}
         </div>
-        <div className="p-5 space-y-5">
+        <div className="p-5 space-y-4">
           {ALL_CRITERIA.map((c) => {
-            const weighted = latestEval && c.key ? Number(latestEval[c.key] ?? 0) : null;
-            const raw = latestEval && c.rawKey ? Number(latestEval[c.rawKey] ?? 0) : null;
+            const critData = engineCriteria[c.id];
+            const awarded = critData?.awarded_points != null ? Number(critData.awarded_points) : null;
+            const maxPts = critData?.max_points != null ? Number(critData.max_points) : c.weight;
+            const execStatus = critData?.execution_status;
 
             return (
-              <div key={c.name} className="flex items-start gap-4">
+              <div key={c.id} className="flex items-start gap-4">
                 <span className="text-xl mt-0.5 shrink-0">{c.icon}</span>
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-sm font-medium text-slate-700">{c.name}</span>
-                    <span className="text-xs text-slate-400">{c.weight}%</span>
-                    {c.active && (
+                  <div className="flex items-center justify-between mb-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-slate-700">{c.name}</span>
+                      <span className="text-xs text-slate-400">{c.weight} pts</span>
                       <span className="text-xs bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded-full">Auto</span>
+                    </div>
+                    {execStatus && (
+                      <span className={`text-[10px] px-1.5 py-0.2 rounded font-semibold ${
+                        execStatus === "PASS" ? "bg-green-100 text-green-700" :
+                        execStatus === "FAIL" ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-600"
+                      }`}>
+                        {execStatus}
+                      </span>
                     )}
                   </div>
-                  {c.active && latestEval ? (
+                  {awarded != null ? (
                     <ScoreBar
                       label=""
-                      raw={raw}
-                      weighted={weighted}
-                      maxWeighted={c.weight}
-                      color={c.name === "Functionality" ? "bg-green-500" : "bg-blue-500"}
+                      weighted={awarded}
+                      maxWeighted={maxPts}
+                      color="bg-indigo-500"
                     />
-                  ) : c.active ? (
+                  ) : (
                     <div className="w-full bg-slate-100 rounded-full h-2">
                       <div className="bg-slate-200 h-2 rounded-full w-0" />
                     </div>
-                  ) : (
-                    <p className="text-xs text-slate-400 italic">Manual evaluation — not evaluated yet</p>
                   )}
                 </div>
               </div>
@@ -339,63 +465,6 @@ function StudentView() {
           })}
         </div>
       </div>
-
-      {/* Evaluation Details (if available) */}
-      {latestEval?.details_json && (() => {
-        try {
-          const details = JSON.parse(latestEval.details_json);
-          const func = details?.functionality;
-          const cq = details?.code_quality;
-          return (
-            <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-100">
-                <h3 className="font-semibold text-slate-800 text-sm">Detailed Evaluation Report</h3>
-                <p className="text-xs text-slate-500 mt-0.5">Language: {details.detected_language} · Files: {details.total_files}</p>
-              </div>
-              <div className="p-5 grid sm:grid-cols-2 gap-6">
-                {/* Functionality */}
-                {func && (
-                  <div>
-                    <h4 className="font-semibold text-sm text-slate-700 mb-3 flex items-center gap-2">
-                      ⚡ Functionality
-                      <span className="ml-auto font-bold text-green-700">{func.score?.toFixed(1)}%</span>
-                    </h4>
-                    <div className="space-y-2 text-xs text-slate-600">
-                      <p>Test pass rate: <strong>{func.test_pass_rate?.toFixed(1)}%</strong> ({func.passed_tests}/{func.total_tests} tests)</p>
-                      <p>Feature completion: <strong>{func.feature_completion?.toFixed(1)}%</strong></p>
-                      <div className="mt-3 space-y-1">
-                        {func.features?.map((f) => (
-                          <div key={f.name} className="flex items-center gap-2">
-                            <span className={f.status ? "text-green-500" : "text-red-400"}>
-                              {f.status ? "✓" : "✗"}
-                            </span>
-                            <span className={f.status ? "text-slate-700" : "text-slate-400"}>{f.name}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-                {/* Code Quality */}
-                {cq && (
-                  <div>
-                    <h4 className="font-semibold text-sm text-slate-700 mb-3 flex items-center gap-2">
-                      🔍 Code Quality
-                      <span className="ml-auto font-bold text-blue-700">{cq.score?.toFixed(1)}%</span>
-                    </h4>
-                    <div className="space-y-2 text-xs text-slate-600">
-                      <p>Cyclomatic complexity: <strong>{cq.cyclomatic?.score?.toFixed(1)}%</strong></p>
-                      <p>Duplication: <strong>{cq.duplication?.score?.toFixed(1)}%</strong> ({cq.duplication?.duplication_percentage?.toFixed(1)}% dups)</p>
-                      <p>Static analysis: <strong>{cq.static_analysis?.score?.toFixed(1)}%</strong> ({cq.static_analysis?.findings_count} findings)</p>
-                      <p className="text-slate-400 italic mt-2">Formula: {cq.formula}</p>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        } catch { return null; }
-      })()}
     </div>
   );
 }
@@ -412,17 +481,17 @@ function Dashboard() {
         {/* Welcome bar */}
         <div className="bg-white border border-slate-200 rounded-xl px-5 py-4 mb-8 flex items-center gap-4 shadow-sm">
           <div className="w-10 h-10 bg-indigo-100 rounded-full flex items-center justify-center">
-            <span className="text-indigo-700 font-bold">{user.name?.charAt(0).toUpperCase()}</span>
+            <span className="text-indigo-700 font-bold">{user?.name?.charAt(0).toUpperCase()}</span>
           </div>
           <div>
-            <p className="font-semibold text-slate-900">Welcome back, {user.name}!</p>
+            <p className="font-semibold text-slate-900">Welcome back, {user?.name}!</p>
             <p className="text-xs text-slate-500 capitalize">
-              {user.role === ROLES.ORGANIZER ? "Organizer Account" : "Student Account"} · {user.email}
+              {user?.role === ROLES.ORGANIZER ? "Organizer Account" : "Student Account"} · {user?.email}
             </p>
           </div>
         </div>
 
-        {user.role === ROLES.ORGANIZER ? <OrganizerView /> : <StudentView />}
+        {user?.role === ROLES.ORGANIZER ? <OrganizerView /> : <StudentView />}
       </div>
     </div>
   );

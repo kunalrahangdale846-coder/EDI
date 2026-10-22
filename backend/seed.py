@@ -55,7 +55,7 @@ def upsert_problem(conn, hackathon_id, problem_id, title, description, domain):
     conn.execute(
         text("""INSERT INTO problem_statements
           (problem_id, hackathon_id, title, description, domain, requirements, constraints_text)
-          VALUES (:problem_id, :hackathon_id, :title, :description, :domain, 'Working software project and README.', 'Submit a ZIP under 50 MB.')
+          VALUES (:problem_id, :hackathon_id, :title, :description, :domain, 'Working software project and README.', 'Submit a ZIP under 500 MB.')
           ON DUPLICATE KEY UPDATE hackathon_id = VALUES(hackathon_id), title = VALUES(title),
           description = VALUES(description), domain = VALUES(domain)"""),
         {"problem_id": problem_id, "hackathon_id": hackathon_id, "title": title, "description": description, "domain": domain},
