@@ -1,14 +1,13 @@
 @echo off
-REM Start the DevCollab backend with MySQL credentials
-set DB_HOST=localhost
-set DB_PORT=3306
-set DB_NAME=devcollab
-set DB_USER=root
-set DB_PASSWORD=Kunal@2007
-set JWT_SECRET=devcollab-pro-jwt-secret-2024-change-in-production
-set FRONTEND_ORIGIN=http://localhost:5173
-set CPP_EVALUATOR_PATH=../cpp-evaluator/evaluator.exe
-
 cd /d "%~dp0\backend"
-echo Starting DevCollab backend on http://127.0.0.1:8000 ...
-"C:\Users\admin\anaconda3\python.exe" -m uvicorn app.main:app --reload --port 8000
+
+if not exist ".env" (
+    echo [WARNING] backend\.env not found. Copy backend\.env.example to backend\.env and set your MySQL credentials.
+)
+
+echo Starting DevCollab Pro backend on http://127.0.0.1:8000 ...
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" -m uvicorn app.main:app --reload --port 8000
+) else (
+    python -m uvicorn app.main:app --reload --port 8000
+)

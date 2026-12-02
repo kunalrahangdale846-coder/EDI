@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import uuid
@@ -22,7 +23,12 @@ from .artifact_manager import (
     validate_and_normalize_github_url,
     validate_zip_file,
 )
-from .evaluation_queue import enqueue_evaluation, is_submission_evaluating
+from .evaluation_queue import (
+    compute_combined_total_score,
+    enqueue_evaluation,
+    extract_auto_total,
+    is_submission_evaluating,
+)
 
 import tempfile
 
@@ -552,11 +558,13 @@ def organizer_evaluations(user: dict = Depends(require_organizer)):
 @app.get("/api/organizer/workflow-evaluations")
 def organizer_workflow_evaluations(user: dict = Depends(require_organizer)):
     return fetch_all(
-        """SELECT ws.id, ws.submission_id, ws.submission_status, ws.file_name, ws.submitted_at,
-           h.id AS hackathon_id, h.name AS hackathon_name,
+        """SELECT ws.id, ws.submission_id, ws.submission_status, ws.file_name, ws.repository_url, ws.commit_sha, ws.submitted_at,
+           h.id AS hackathon_id, h.name AS hackathon_name, h.contest_id,
            wt.team_id, wt.team_name, ps.problem_id, ps.title AS problem_title,
            we.total_score, we.functionality_raw, we.functionality_weighted,
            we.code_quality_raw, we.code_quality_weighted, we.details_json,
+           we.innovation_score, we.technical_score, we.impact_score,
+           we.feasibility_score, we.presentation_score,
            we.feedback, we.private_notes, we.evaluator_id, we.evaluated_at
            FROM workflow_submissions ws JOIN hackathons h ON h.id = ws.hackathon_id
            JOIN workflow_teams wt ON wt.id = ws.team_id
@@ -917,7 +925,6 @@ def create_workflow_evaluation(submission_id: int, evaluation: OrganizerEvaluati
     scores = [evaluation.innovation_score, evaluation.technical_score, evaluation.impact_score, evaluation.feasibility_score, evaluation.presentation_score]
     if any(score is not None and (score < 0 or score > 20) for score in scores):
         raise HTTPException(400, "each evaluation score must be between 0 and 20")
-    manual_total = sum(score or 0 for score in scores)
 
     existing = fetch_one(
         "SELECT * FROM workflow_evaluations WHERE submission_id = :submission_id ORDER BY id DESC LIMIT 1",
@@ -925,9 +932,11 @@ def create_workflow_evaluation(submission_id: int, evaluation: OrganizerEvaluati
     )
 
     if existing:
-        auto_func = float(existing.get("functionality_weighted") or 0.0)
-        auto_cq = float(existing.get("code_quality_weighted") or 0.0)
-        total = round(auto_func + auto_cq + manual_total, 2)
+        base_auto = extract_auto_total(existing)
+        if base_auto is None and all(s is None for s in scores) and existing.get("total_score") is not None:
+            total = round(min(100.0, max(0.0, float(existing["total_score"]))), 2)
+        else:
+            total = compute_combined_total_score(base_auto, scores)
         execute(
             """UPDATE workflow_evaluations
                SET evaluator_id = :evaluator_id,
@@ -951,7 +960,7 @@ def create_workflow_evaluation(submission_id: int, evaluation: OrganizerEvaluati
         )
         eval_id = existing["id"]
     else:
-        total = round(manual_total, 2)
+        total = compute_combined_total_score(None, scores)
         result = execute(
             """INSERT INTO workflow_evaluations
                (submission_id, evaluator_id, innovation_score, technical_score, impact_score, feasibility_score, presentation_score, total_score, feedback, private_notes)
@@ -1161,12 +1170,14 @@ def unpublish_leaderboard(hackathon_id: int, user: dict = Depends(require_organi
 
 
 @app.get("/api/hackathons/{hackathon_id}/leaderboard")
-def workflow_leaderboard(hackathon_id: int, user: dict = Depends(current_user)):
+def workflow_leaderboard(hackathon_id: int, user: dict | None = Depends(optional_user)):
     hackathon = fetch_one("SELECT * FROM hackathons WHERE id = :id", {"id": hackathon_id})
     if not hackathon:
         raise HTTPException(404, "hackathon not found")
 
-    is_owner_organizer = user.get("role") == "ORGANIZER" and hackathon.get("organizer_id") == user.get("user_id")
+    is_owner_organizer = bool(
+        user and user.get("role") == "ORGANIZER" and hackathon.get("organizer_id") == user.get("user_id")
+    )
     if not hackathon.get("leaderboard_published") and not is_owner_organizer:
         raise HTTPException(404, "leaderboard is not published")
 
@@ -1215,7 +1226,7 @@ def workflow_leaderboard(hackathon_id: int, user: dict = Depends(current_user)):
 
 
 @app.get("/api/hackathons/contest/{contest_id}/leaderboard")
-def workflow_leaderboard_by_contest(contest_id: str, user: dict = Depends(current_user)):
+def workflow_leaderboard_by_contest(contest_id: str, user: dict | None = Depends(optional_user)):
     hackathon = fetch_one("SELECT id FROM hackathons WHERE contest_id = :contest_id", {"contest_id": contest_id})
     if not hackathon:
         raise HTTPException(404, "hackathon not found")
@@ -1223,13 +1234,15 @@ def workflow_leaderboard_by_contest(contest_id: str, user: dict = Depends(curren
 
 
 @app.get("/api/hackathons/{hackathon_id}/mcda-ranking")
-def get_hackathon_mcda_ranking(hackathon_id: int, user: dict = Depends(current_user)):
+def get_hackathon_mcda_ranking(hackathon_id: int, user: dict | None = Depends(optional_user)):
     """Compute multi-criteria TOPSIS + WSM rankings with sensitivity analysis."""
     from .engine import rank_hackathon_submissions, RUBRIC_DEFINITIONS
     hackathon = fetch_one("SELECT * FROM hackathons WHERE id = :id", {"id": hackathon_id})
     if not hackathon:
         raise HTTPException(404, "hackathon not found")
-    is_owner_organizer = user.get("role") == "ORGANIZER" and hackathon.get("organizer_id") == user.get("user_id")
+    is_owner_organizer = bool(
+        user and user.get("role") == "ORGANIZER" and hackathon.get("organizer_id") == user.get("user_id")
+    )
     if not hackathon.get("leaderboard_published") and not is_owner_organizer:
         raise HTTPException(404, "leaderboard is not published")
 
@@ -1260,6 +1273,14 @@ def get_hackathon_mcda_ranking(hackathon_id: int, user: dict = Depends(current_u
         })
 
     ranking_data = rank_hackathon_submissions(submissions)
+    sub_lookup = {s["id"]: s for s in submissions}
+    for algo_key in ("wsm", "topsis"):
+        for item in ranking_data.get(algo_key, []):
+            meta = sub_lookup.get(item.get("id"))
+            if meta:
+                item["team_name"] = meta["team_name"]
+                item["submission_code"] = meta["submission_code"]
+
     return {
         "hackathon_id": hackathon_id,
         "submission_count": len(submissions),

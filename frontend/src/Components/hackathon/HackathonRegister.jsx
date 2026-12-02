@@ -1,18 +1,19 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams, Link } from "react-router-dom";
 import { api } from "../../services/api.js";
-import { ROUTES } from "../../utils/constants.js";
+import { useAuth } from "../../hooks/useAuth.js";
+import { ROLES, ROUTES } from "../../utils/constants.js";
 
 function HackathonRegister() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [hackathon, setHackathon] = useState(null);
   const [teams, setTeams] = useState([]);
   const [problems, setProblems] = useState([]);
   const [participations, setParticipations] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  // States
   const [newTeamName, setNewTeamName] = useState("");
   const [selectedTeamId, setSelectedTeamId] = useState("");
   const [selectedProblemId, setSelectedProblemId] = useState("");
@@ -21,14 +22,16 @@ function HackathonRegister() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const loadAll = async () => {
+  const isOrganizer = user?.role === ROLES.ORGANIZER;
+
+  const loadAll = useCallback(async () => {
     setLoading(true);
     try {
       const [h, t, p, parts] = await Promise.all([
         api.getHackathon(id),
         api.getHackathonTeams(id).catch(() => []),
         api.getProblemStatements(id).catch(() => []),
-        api.getStudentHackathons().catch(() => []),
+        isOrganizer ? Promise.resolve([]) : api.getStudentHackathons().catch(() => []),
       ]);
       setHackathon(h);
       setTeams(t || []);
@@ -39,11 +42,11 @@ function HackathonRegister() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [id, isOrganizer]);
 
   useEffect(() => {
     loadAll();
-  }, [id]);
+  }, [loadAll]);
 
   const currentParticipation = participations.find((p) => String(p.id) === String(id));
   const isRegistered = Boolean(currentParticipation);
@@ -51,7 +54,6 @@ function HackathonRegister() {
   const myTeamDbId = currentParticipation?.team_db_id;
   const myProblemTitle = currentParticipation?.problem_title;
 
-  // 1. Register for Hackathon
   const handleRegister = async () => {
     setBusy(true);
     setError("");
@@ -67,7 +69,6 @@ function HackathonRegister() {
     }
   };
 
-  // 2. Create Team
   const handleCreateTeam = async (e) => {
     e.preventDefault();
     if (!newTeamName.trim()) return;
@@ -86,7 +87,6 @@ function HackathonRegister() {
     }
   };
 
-  // 3. Join Team
   const handleJoinTeam = async (e) => {
     e.preventDefault();
     if (!selectedTeamId) return;
@@ -104,7 +104,6 @@ function HackathonRegister() {
     }
   };
 
-  // 4. Select Problem Statement
   const handleSelectProblem = async (e) => {
     e.preventDefault();
     if (!myTeamDbId || !selectedProblemId) return;
@@ -125,7 +124,50 @@ function HackathonRegister() {
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <p className="text-slate-400 text-sm">Loading hackathon & team details...</p>
+        <p className="text-slate-400 text-sm">Loading hackathon &amp; team details...</p>
+      </div>
+    );
+  }
+
+  if (!hackathon) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="bg-white border border-red-200 rounded-2xl p-8 max-w-md w-full text-center">
+          <p className="font-semibold text-red-700">{error || "Hackathon not found."}</p>
+          <button onClick={() => navigate(ROUTES.HACKATHONS)} className="mt-4 text-xs text-indigo-600 hover:underline">
+            ← Back to Hackathons
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (isOrganizer) {
+    return (
+      <div className="min-h-screen bg-slate-50">
+        <div className="max-w-2xl mx-auto px-4 py-14">
+          <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center shadow-sm">
+            <p className="text-3xl mb-3">🎯</p>
+            <h1 className="text-xl font-bold text-slate-900">Organizer Account Detected</h1>
+            <p className="text-sm text-slate-500 mt-2">
+              Team registration is only for student participants. You can manage this hackathon or evaluate submissions from the hackathon page.
+            </p>
+            <div className="mt-6 flex justify-center gap-3">
+              <Link
+                to={`/hackathons/${id}`}
+                className="bg-indigo-600 text-white px-5 py-2.5 rounded-xl text-sm font-semibold hover:bg-indigo-700 transition-colors"
+              >
+                ← Back to Hackathon Details
+              </Link>
+              <Link
+                to={ROUTES.DASHBOARD}
+                className="bg-white border border-slate-200 text-slate-700 px-5 py-2.5 rounded-xl text-sm font-medium hover:bg-slate-50 transition-colors"
+              >
+                Go to Dashboard
+              </Link>
+            </div>
+          </div>
+        </div>
       </div>
     );
   }
@@ -183,7 +225,7 @@ function HackathonRegister() {
 
         {/* Step-by-Step Setup */}
         <div className="space-y-6">
-          {/* STEP 1: Registration Status */}
+          {/* STEP 1 */}
           <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
             <div className="flex items-center gap-3 mb-2">
               <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm ${
@@ -213,7 +255,7 @@ function HackathonRegister() {
             )}
           </div>
 
-          {/* STEP 2: Team Creation / Joining */}
+          {/* STEP 2 */}
           <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
             <div className="flex items-center gap-3 mb-2">
               <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm ${
@@ -234,7 +276,6 @@ function HackathonRegister() {
               </div>
             ) : isRegistered ? (
               <div className="ml-11 mt-3">
-                {/* Toggle Create / Join */}
                 <div className="flex gap-2 p-1 bg-slate-100 rounded-xl max-w-xs mb-4">
                   <button
                     type="button"
@@ -316,7 +357,7 @@ function HackathonRegister() {
             )}
           </div>
 
-          {/* STEP 3: Problem Statement Selection */}
+          {/* STEP 3 */}
           <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
             <div className="flex items-center gap-3 mb-2">
               <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm ${
@@ -328,12 +369,12 @@ function HackathonRegister() {
             </div>
 
             {myProblemTitle ? (
-              <div className="ml-11 mt-1 bg-slate-50 p-4 rounded-xl border border-slate-100 flex items-center justify-between">
+              <div className="ml-11 mt-1 bg-slate-50 p-4 rounded-xl border border-slate-100 flex items-center justify-between gap-4">
                 <div>
                   <p className="text-sm font-semibold text-slate-800">Problem: {myProblemTitle}</p>
                   <p className="text-xs text-slate-400 mt-0.5">{currentParticipation?.problem_description || "Assigned to your team"}</p>
                 </div>
-                <span className="bg-green-100 text-green-700 text-xs px-2.5 py-1 rounded-full font-medium">Problem Selected</span>
+                <span className="bg-green-100 text-green-700 text-xs px-2.5 py-1 rounded-full font-medium shrink-0">Problem Selected</span>
               </div>
             ) : myTeamName ? (
               <div className="ml-11 mt-3 max-w-xl">
@@ -385,15 +426,15 @@ function HackathonRegister() {
             )}
           </div>
 
-          {/* STEP 4: Ready to Submit Project */}
+          {/* STEP 4 */}
           {myTeamName && myProblemTitle && (
             <div className="bg-gradient-to-r from-indigo-50 to-purple-50 border border-indigo-200 rounded-xl p-6 text-center">
               <span className="text-3xl">🚀</span>
               <h3 className="font-bold text-slate-900 text-lg mt-2">You're All Set!</h3>
               <p className="text-xs text-slate-600 max-w-md mx-auto mt-1">
-                Your team is registered and your problem statement is locked in. You can now submit your project ZIP archive for automated evaluation.
+                Your team is registered and your problem statement is locked in. You can now submit your project ZIP archive or GitHub repository for automated evaluation.
               </p>
-              <div className="mt-4 flex justify-center gap-3">
+              <div className="mt-4 flex flex-wrap justify-center gap-3">
                 <Link
                   to={ROUTES.SUBMIT_PROJECT}
                   className="bg-indigo-600 text-white px-6 py-2.5 rounded-xl text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-md shadow-indigo-100"

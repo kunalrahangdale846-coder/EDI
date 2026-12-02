@@ -59,6 +59,45 @@ def update_submission_status(
     execute(query, params)
 
 
+def compute_combined_total_score(
+    auto_total: Optional[float],
+    manual_scores: list[Optional[float]],
+) -> float:
+    """
+    Combine automated 0-100 evaluation score with optional manual judge scores (0-20 each).
+    Guarantees the final score always stays within [0.0, 100.0]:
+    - Auto-only: 100% automated score.
+    - Manual-only (no automated score): normalized manual score out of 100.
+    - Both present: 50% automated + 50% manual judge score.
+    """
+    provided = [float(s) for s in manual_scores if s is not None]
+    if not provided:
+        return round(min(100.0, max(0.0, float(auto_total or 0.0))), 2)
+
+    manual_pct = (sum(provided) / (len(provided) * 20.0)) * 100.0
+    if auto_total is None:
+        return round(min(100.0, max(0.0, manual_pct)), 2)
+
+    blended = (float(auto_total) * 0.5) + (manual_pct * 0.5)
+    return round(min(100.0, max(0.0, blended)), 2)
+
+
+def extract_auto_total(existing: Optional[dict]) -> Optional[float]:
+    """Extract the automated 0-100 score from an existing workflow_evaluations row, if any."""
+    if not existing:
+        return None
+    if existing.get("details_json"):
+        try:
+            parsed = json.loads(existing["details_json"])
+            if parsed.get("total_score") is not None:
+                return float(parsed["total_score"])
+        except Exception:
+            pass
+    if existing.get("functionality_weighted") is not None or existing.get("code_quality_weighted") is not None:
+        return float(existing.get("functionality_weighted") or 0.0) + float(existing.get("code_quality_weighted") or 0.0)
+    return None
+
+
 def store_evaluation_record(submission: dict, result: dict, logs: str) -> dict:
     """Store or update the evaluation record in workflow_evaluations."""
     func_data = result.get("functionality", {})
@@ -92,14 +131,15 @@ def store_evaluation_record(submission: dict, result: dict, logs: str) -> dict:
     )
 
     if existing:
-        # Preserve existing manual organizer scores if already entered
-        inv = existing.get("innovation_score")
-        tech = existing.get("technical_score")
-        imp = existing.get("impact_score")
-        feas = existing.get("feasibility_score")
-        pres = existing.get("presentation_score")
-        manual_sum = sum(s for s in [inv, tech, imp, feas, pres] if s is not None)
-        total_score = round(auto_total + manual_sum, 2)
+        # Preserve existing manual organizer scores if already entered, keeping total strictly <= 100
+        manual_scores = [
+            existing.get("innovation_score"),
+            existing.get("technical_score"),
+            existing.get("impact_score"),
+            existing.get("feasibility_score"),
+            existing.get("presentation_score"),
+        ]
+        total_score = compute_combined_total_score(auto_total, manual_scores)
         feedback = existing.get("feedback") or default_feedback
 
         execute(

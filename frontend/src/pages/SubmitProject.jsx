@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../services/api.js";
+import { ROUTES } from "../utils/constants.js";
 
-// ─── 7-Criterion Standards-Based Rubric ───────────────────────────────────────
 const CRITERIA = [
   { name: "Functional Correctness & Feature Completion", weight: "35%", icon: "⚡", active: true },
   { name: "Build & Execution", weight: "15%", icon: "🛠️", active: true },
@@ -28,6 +29,7 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
   const isEvaluating = status && !["COMPLETED", "FAILED", "TIMEOUT", "EVALUATION_FAILED", "EVALUATED"].includes(status);
   const isFailed = status === "FAILED" || status === "TIMEOUT" || status === "EVALUATION_FAILED";
   const isCompleted = status === "COMPLETED" || status === "EVALUATED";
+  const reportSubId = result?.submission_id || result?.id;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
@@ -85,7 +87,6 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
         {/* Upload form / In-Progress / Result */}
         {!result || (!isCompleted && !isFailed && !isEvaluating) ? (
           <form onSubmit={handleSubmit} className="px-6 py-5">
-            {/* Format Selector Tabs */}
             <div className="flex rounded-lg bg-slate-100 p-1 mb-4 text-xs font-medium">
               <button
                 type="button"
@@ -127,7 +128,7 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
                   ) : (
                     <div>
                       <p className="text-3xl mb-2">📦</p>
-                      <p className="text-sm text-slate-600">Drag & drop your ZIP here</p>
+                      <p className="text-sm text-slate-600">Drag &amp; drop your ZIP here</p>
                       <p className="text-xs text-slate-400 mt-1">or</p>
                       <label className="mt-2 inline-block cursor-pointer text-indigo-600 font-medium text-sm hover:underline">
                         Browse file
@@ -172,7 +173,6 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
             </button>
           </form>
         ) : isEvaluating ? (
-          /* Evaluating State */
           <div className="px-6 py-10 text-center">
             <div className="animate-spin w-10 h-10 border-3 border-indigo-200 border-t-indigo-600 rounded-full mx-auto mb-4" />
             <h3 className="font-bold text-slate-800 text-base">Evaluating Submitted Project</h3>
@@ -182,9 +182,16 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
             <p className="text-xs text-slate-400 mt-3 max-w-xs mx-auto">
               Extracting artifact into isolated workspace, detecting project root, and performing multi-criteria automated evaluation...
             </p>
+            {reportSubId && (
+              <Link
+                to={`${ROUTES.EVALUATION_REPORT}?id=${reportSubId}`}
+                className="mt-5 inline-block text-xs text-indigo-600 hover:underline font-medium"
+              >
+                Track live progress in Evaluation Report →
+              </Link>
+            )}
           </div>
         ) : isFailed ? (
-          /* Evaluation Failed */
           <div className="px-6 py-6">
             <div className="text-center mb-4">
               <p className="text-3xl mb-2">⚠️</p>
@@ -194,20 +201,29 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
             <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-xs leading-relaxed font-mono">
               {result.error_message || error || "Evaluation encountered an unrecoverable error."}
             </div>
-            <button
-              onClick={onClose}
-              className="mt-5 w-full bg-slate-900 text-white py-2.5 rounded-xl font-medium text-sm hover:bg-slate-800 transition-colors"
-            >
-              Close
-            </button>
+            <div className="mt-5 flex gap-3">
+              {reportSubId && (
+                <Link
+                  to={`${ROUTES.EVALUATION_REPORT}?id=${reportSubId}`}
+                  className="flex-1 text-center bg-indigo-600 text-white py-2.5 rounded-xl font-medium text-sm hover:bg-indigo-700 transition-colors"
+                >
+                  View Logs &amp; Report →
+                </Link>
+              )}
+              <button
+                onClick={onClose}
+                className="flex-1 bg-slate-900 text-white py-2.5 rounded-xl font-medium text-sm hover:bg-slate-800 transition-colors"
+              >
+                Close
+              </button>
+            </div>
           </div>
         ) : (
-          /* Success Result */
           <div className="px-6 py-6">
             <div className="text-center mb-6">
               <p className="text-4xl mb-2">🎉</p>
-              <h3 className="font-bold text-green-700 text-lg">Submission Successful!</h3>
-              <p className="text-xs text-slate-500 mt-1">Your exact artifact was evaluated</p>
+              <h3 className="font-bold text-green-700 text-lg">Evaluation Completed!</h3>
+              <p className="text-xs text-slate-500 mt-1">Your exact artifact was evaluated across all 7 criteria</p>
               {result.commit_sha && (
                 <p className="text-[11px] text-slate-400 font-mono mt-0.5">Commit: {result.commit_sha.slice(0, 7)}</p>
               )}
@@ -227,12 +243,22 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
               </div>
             </div>
             <p className="mt-4 text-xs text-slate-500 text-center">{result.feedback}</p>
-            <button
-              onClick={onClose}
-              className="mt-5 w-full bg-slate-900 text-white py-3 rounded-xl font-medium text-sm hover:bg-slate-800 transition-colors"
-            >
-              Close
-            </button>
+            <div className="mt-5 flex gap-3">
+              {reportSubId && (
+                <Link
+                  to={`${ROUTES.EVALUATION_REPORT}?id=${reportSubId}`}
+                  className="flex-1 text-center bg-indigo-600 text-white py-3 rounded-xl font-semibold text-sm hover:bg-indigo-700 transition-colors"
+                >
+                  📊 View Full Report →
+                </Link>
+              )}
+              <button
+                onClick={onClose}
+                className="flex-1 bg-slate-900 text-white py-3 rounded-xl font-medium text-sm hover:bg-slate-800 transition-colors"
+              >
+                Close
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -240,7 +266,6 @@ function SubmitModal({ hackathon, onClose, onSubmit, submitting, result, error }
   );
 }
 
-// ─── Main SubmitProject Page ────────────────────────────────────────────────
 function SubmitProject() {
   const [participations, setParticipations] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -249,19 +274,31 @@ function SubmitProject() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const pollTimerRef = useRef(null);
+
+  const clearPoll = () => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     api.getStudentHackathons()
       .then((items) => {
-        setParticipations(items);
-        setSelected(items[0] || null);
+        const list = Array.isArray(items) ? items : [];
+        setParticipations(list);
+        setSelected(list[0] || null);
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
+
+    return () => clearPoll();
   }, []);
 
   const handleSubmit = async (payload) => {
     if (!selected) return;
+    clearPoll();
     setSubmitting(true);
     setResult(null);
     setError("");
@@ -276,10 +313,9 @@ function SubmitProject() {
       const res = await api.uploadWorkflowSubmission(selected.id, body);
       setResult(res);
 
-      // Poll until evaluation reaches a terminal state (COMPLETED / FAILED / TIMEOUT)
       const subId = res.id || res.submission_id;
       let attempts = 0;
-      const pollTimer = setInterval(async () => {
+      pollTimerRef.current = setInterval(async () => {
         attempts++;
         try {
           const report = await api.getWorkflowReport(subId);
@@ -288,10 +324,10 @@ function SubmitProject() {
             setResult({
               ...res,
               ...report.submission,
-              ...(report.evaluation || {})
+              ...(report.evaluation || {}),
             });
             if (["COMPLETED", "FAILED", "TIMEOUT", "EVALUATED", "EVALUATION_FAILED"].includes(st) || attempts > 40) {
-              clearInterval(pollTimer);
+              clearPoll();
               const fresh = await api.getStudentHackathons();
               setParticipations(fresh);
               const freshSelected = fresh.find((item) => item.id === selected.id) || selected;
@@ -299,10 +335,9 @@ function SubmitProject() {
             }
           }
         } catch {
-          clearInterval(pollTimer);
+          clearPoll();
         }
       }, 1500);
-
     } catch (e) {
       setError(e.message);
     } finally {
@@ -311,21 +346,37 @@ function SubmitProject() {
   };
 
   const openModal = (p) => {
+    clearPoll();
     setSelected(p);
     setResult(null);
     setError("");
     setModalOpen(true);
   };
 
+  const closeModal = () => {
+    clearPoll();
+    setModalOpen(false);
+    setResult(null);
+    setError("");
+  };
+
   return (
     <div className="min-h-screen bg-slate-50">
       <div className="max-w-5xl mx-auto px-4 py-10">
         {/* Header */}
-        <div className="mb-8">
-          <h1 className="text-2xl font-bold text-slate-900">Submit Project</h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Upload your project ZIP or public GitHub URL — all 7 criteria are auto-evaluated by the Python engine
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">Submit Project</h1>
+            <p className="text-sm text-slate-500 mt-1">
+              Upload your project ZIP or public GitHub URL — all 7 criteria are auto-evaluated by the Python engine
+            </p>
+          </div>
+          <Link
+            to={ROUTES.DASHBOARD}
+            className="text-xs bg-white border border-slate-200 text-slate-700 px-3.5 py-2 rounded-lg hover:bg-slate-100 font-medium transition-colors"
+          >
+            ← Back to Dashboard
+          </Link>
         </div>
 
         {/* Info box */}
@@ -343,25 +394,33 @@ function SubmitProject() {
           </div>
         </div>
 
-        {/* Error */}
         {error && !modalOpen && (
           <div className="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{error}</div>
         )}
 
-        {/* Loading */}
         {loading ? (
           <div className="bg-white border border-slate-200 rounded-xl p-12 text-center text-slate-400">Loading your hackathons...</div>
         ) : participations.length === 0 ? (
           <div className="bg-white border border-dashed border-slate-300 rounded-xl p-12 text-center text-slate-500">
-            No registered hackathons with a team and problem selected.
+            <p className="text-3xl mb-2">🏁</p>
+            <p className="font-medium text-slate-700">You haven't registered for any hackathons yet.</p>
+            <p className="text-xs text-slate-400 mt-1">Register for a hackathon, join or create a team, and pick a problem statement to submit.</p>
+            <Link
+              to={ROUTES.HACKATHONS}
+              className="mt-4 inline-block bg-indigo-600 text-white px-5 py-2.5 rounded-xl text-xs font-semibold hover:bg-indigo-700 transition-colors"
+            >
+              Browse Hackathons →
+            </Link>
           </div>
         ) : (
           <div className="space-y-4">
             {participations.map((p, idx) => (
-              <div key={idx} className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+              <div key={p.id || idx} className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
-                    <h3 className="font-semibold text-slate-900 text-base">{p.name}</h3>
+                    <Link to={`/hackathons/${p.id}`} className="font-semibold text-slate-900 text-base hover:text-indigo-600 hover:underline">
+                      {p.name}
+                    </Link>
                     <p className="text-xs text-slate-500 mt-1 font-mono">{p.contest_id}</p>
                     <div className="flex flex-wrap gap-4 mt-3 text-sm">
                       <div>
@@ -389,20 +448,40 @@ function SubmitProject() {
                       )}
                     </div>
                   </div>
-                  <button
-                    onClick={() => openModal(p)}
-                    disabled={!p.team_name || !p.problem_title}
-                    className="bg-indigo-600 text-white px-5 py-2.5 rounded-xl text-sm font-medium hover:bg-indigo-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    {p.submission_status ? "Re-submit" : "📤 Submit Project"}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {p.latest_submission_id && (
+                      <Link
+                        to={`${ROUTES.EVALUATION_REPORT}?id=${p.latest_submission_id}`}
+                        className="border border-slate-200 text-slate-700 px-3.5 py-2.5 rounded-xl text-xs font-medium hover:bg-slate-50 transition-colors"
+                      >
+                        📊 View Report
+                      </Link>
+                    )}
+                    <button
+                      onClick={() => openModal(p)}
+                      disabled={!p.team_name || !p.problem_title}
+                      className="bg-indigo-600 text-white px-5 py-2.5 rounded-xl text-sm font-medium hover:bg-indigo-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {p.submission_status ? "Re-submit" : "📤 Submit Project"}
+                    </button>
+                  </div>
                 </div>
 
                 {!p.team_name && (
-                  <p className="text-xs text-amber-600 mt-3 bg-amber-50 px-3 py-2 rounded-lg">⚠️ Join a team to enable submission</p>
+                  <div className="text-xs text-amber-700 mt-3 bg-amber-50 px-3 py-2 rounded-lg flex items-center justify-between">
+                    <span>⚠️ Create or join a team to enable submission</span>
+                    <Link to={`/hackathons/${p.id}/register`} className="font-semibold text-indigo-600 hover:underline">
+                      Setup Team →
+                    </Link>
+                  </div>
                 )}
                 {p.team_name && !p.problem_title && (
-                  <p className="text-xs text-amber-600 mt-3 bg-amber-50 px-3 py-2 rounded-lg">⚠️ Your team needs to select a problem statement first</p>
+                  <div className="text-xs text-amber-700 mt-3 bg-amber-50 px-3 py-2 rounded-lg flex items-center justify-between">
+                    <span>⚠️ Your team needs to select a problem statement first</span>
+                    <Link to={`/hackathons/${p.id}/register`} className="font-semibold text-indigo-600 hover:underline">
+                      Select Problem →
+                    </Link>
+                  </div>
                 )}
               </div>
             ))}
@@ -414,7 +493,7 @@ function SubmitProject() {
       {modalOpen && (
         <SubmitModal
           hackathon={selected}
-          onClose={() => { setModalOpen(false); setResult(null); setError(""); }}
+          onClose={closeModal}
           onSubmit={handleSubmit}
           submitting={submitting}
           result={result}

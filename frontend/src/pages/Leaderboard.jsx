@@ -1,15 +1,19 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../services/api.js";
 import { useAuth } from "../hooks/useAuth.js";
-import { ROUTES } from "../utils/constants.js";
 
 function Leaderboard() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialContestId = searchParams.get("contest_id");
+  const initialHackathonId = searchParams.get("hackathon_id");
+
   const [hackathons, setHackathons] = useState([]);
   const [selected, setSelected] = useState(null);
   const [rows, setRows] = useState([]);
   const [mcdaRanking, setMcdaRanking] = useState([]);
+  const [kendallsTau, setKendallsTau] = useState(null);
   const [isUnpublished, setIsUnpublished] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -27,28 +31,43 @@ function Leaderboard() {
   useEffect(() => {
     api.getHackathons()
       .then((items) => {
-        setHackathons(items);
-        if (items.length > 0) setSelected(items[0]);
+        const list = Array.isArray(items) ? items : [];
+        setHackathons(list);
+        if (list.length > 0) {
+          const matched =
+            (initialContestId && list.find((h) => h.contest_id === initialContestId)) ||
+            (initialHackathonId && list.find((h) => String(h.id) === String(initialHackathonId))) ||
+            list[0];
+          setSelected(matched);
+        }
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
-  }, []);
+  }, [initialContestId, initialHackathonId]);
 
-  const loadLeaderboardData = (contestId, hackathonId) => {
+  const loadLeaderboardData = useCallback((contestId, hackathonId) => {
+    if (!contestId) return;
     setLoadingRows(true);
     setError("");
     setIsUnpublished(false);
     setActionSuccess("");
+    setExpandedTeam(null);
 
     api.getWorkflowLeaderboardByContest(contestId)
       .then((data) => {
-        setRows(data || []);
+        setRows(Array.isArray(data) ? data : []);
         setIsUnpublished(false);
-        // Also fetch MCDA rankings if available
         if (hackathonId) {
           api.getHackathonMcdaRanking(hackathonId)
-            .then((res) => setMcdaRanking(res.rankings || []))
-            .catch(() => setMcdaRanking([]));
+            .then((res) => {
+              const topsisList = Array.isArray(res?.rankings?.topsis) ? res.rankings.topsis : [];
+              setMcdaRanking(topsisList);
+              setKendallsTau(res?.rankings?.tau ?? null);
+            })
+            .catch(() => {
+              setMcdaRanking([]);
+              setKendallsTau(null);
+            });
         }
       })
       .catch((e) => {
@@ -57,17 +76,29 @@ function Leaderboard() {
           setIsUnpublished(true);
           setRows([]);
           setMcdaRanking([]);
+          setKendallsTau(null);
         } else {
           setError(msg);
         }
       })
       .finally(() => setLoadingRows(false));
-  };
+  }, []);
+
+  const selectedId = selected?.id;
+  const selectedContestId = selected?.contest_id;
 
   useEffect(() => {
-    if (!selected) return;
-    loadLeaderboardData(selected.contest_id, selected.id);
-  }, [selected?.id, selected?.contest_id]);
+    if (!selectedContestId) return;
+    loadLeaderboardData(selectedContestId, selectedId);
+  }, [selectedId, selectedContestId, loadLeaderboardData]);
+
+  const handleSelectHackathon = (contestId) => {
+    const found = hackathons.find((h) => h.contest_id === contestId) || null;
+    setSelected(found);
+    if (found) {
+      setSearchParams({ contest_id: found.contest_id }, { replace: true });
+    }
+  };
 
   const handlePublish = async () => {
     if (!selected) return;
@@ -81,6 +112,13 @@ function Leaderboard() {
         leaderboard_published: 1,
         leaderboard_published_at: res.leaderboard_published_at,
       }));
+      setHackathons((prev) =>
+        prev.map((h) =>
+          h.id === selected.id
+            ? { ...h, leaderboard_published: 1, leaderboard_published_at: res.leaderboard_published_at }
+            : h
+        )
+      );
       loadLeaderboardData(selected.contest_id, selected.id);
     } catch (err) {
       setError(err.message || "Failed to publish leaderboard.");
@@ -101,6 +139,13 @@ function Leaderboard() {
         leaderboard_published: 0,
         leaderboard_published_at: null,
       }));
+      setHackathons((prev) =>
+        prev.map((h) =>
+          h.id === selected.id
+            ? { ...h, leaderboard_published: 0, leaderboard_published_at: null }
+            : h
+        )
+      );
       loadLeaderboardData(selected.contest_id, selected.id);
     } catch (err) {
       setError(err.message || "Failed to unpublish leaderboard.");
@@ -136,14 +181,16 @@ function Leaderboard() {
               Multi-criteria verified rankings evaluated across the 7-criterion software engineering rubric
             </p>
           </div>
-          {isOwnerOrganizer && (
-            <Link
-              to={`/hackathons/${selected?.id}`}
-              className="text-xs bg-indigo-50 border border-indigo-200 text-indigo-700 px-3 py-1.5 rounded-lg hover:bg-indigo-100 font-medium transition-colors"
-            >
-              ⚙️ Manage Hackathon Details →
-            </Link>
-          )}
+          <div className="flex items-center gap-2">
+            {selected && (
+              <Link
+                to={`/hackathons/${selected.id}`}
+                className="text-xs bg-white border border-slate-200 text-slate-700 px-3 py-1.5 rounded-lg hover:bg-slate-100 font-medium transition-colors"
+              >
+                {isOwnerOrganizer ? "⚙️ Manage Hackathon →" : "View Hackathon Details →"}
+              </Link>
+            )}
+          </div>
         </div>
 
         {/* Hackathon selector */}
@@ -157,16 +204,20 @@ function Leaderboard() {
               <label className="text-xs font-semibold text-slate-600 uppercase tracking-wide block">
                 Select Hackathon
               </label>
-              {selected && (
-                <span className="text-xs font-mono text-slate-400">Contest ID: {selected.contest_id}</span>
-              )}
+              <div className="flex items-center gap-3">
+                {kendallsTau != null && (
+                  <span className="text-[11px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full font-medium">
+                    Kendall's τ = {Number(kendallsTau).toFixed(3)}
+                  </span>
+                )}
+                {selected && (
+                  <span className="text-xs font-mono text-slate-400">Contest ID: {selected.contest_id}</span>
+                )}
+              </div>
             </div>
             <select
               value={selected?.contest_id || ""}
-              onChange={(e) => {
-                const found = hackathons.find((h) => h.contest_id === e.target.value);
-                setSelected(found || null);
-              }}
+              onChange={(e) => handleSelectHackathon(e.target.value)}
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
             >
               {hackathons.map((h) => (
@@ -252,7 +303,6 @@ function Leaderboard() {
             Loading rankings and scores...
           </div>
         ) : isUnpublished ? (
-          /* Neutral, friendly Unpublished State for Participants */
           <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center shadow-sm">
             <div className="w-16 h-16 bg-amber-50 border border-amber-200 rounded-full flex items-center justify-center mx-auto mb-4 text-3xl">
               ⏳
@@ -261,7 +311,7 @@ function Leaderboard() {
             <p className="text-sm text-slate-600 max-w-md mx-auto mt-2 leading-relaxed">
               The organizer has not yet published the official leaderboard for <strong className="text-slate-800">{selected?.name}</strong>.
             </p>
-            <div className="mt-5 inline-flex items-center gap-3 bg-slate-50 border border-slate-200 px-4 py-2 rounded-xl text-xs text-slate-600">
+            <div className="mt-5 inline-flex flex-wrap items-center justify-center gap-3 bg-slate-50 border border-slate-200 px-4 py-2 rounded-xl text-xs text-slate-600">
               <span>Contest: <strong className="font-mono text-slate-800">{selected?.contest_id}</strong></span>
               <span>•</span>
               <span>Status: <strong className="text-slate-800">{selected?.status}</strong></span>
@@ -310,7 +360,7 @@ function Leaderboard() {
                       {/* 1st place */}
                       <div className="flex flex-col items-center">
                         <p className="text-3xl mb-1">🥇</p>
-                        <div className="bg-yellow-400 rounded-t-xl w-28 h-28 flex items-end justify-center pb-2">
+                        <div className="bg-yellow-400 rounded-t-xl w-28 h-28 flex items-end justify-center pb-2 shadow-sm">
                           <p className="text-xs font-bold text-yellow-900 text-center px-1 truncate max-w-[100px]">
                             {rows[0]?.team_name}
                           </p>
@@ -336,104 +386,108 @@ function Leaderboard() {
                 )}
 
                 {/* Table */}
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 text-slate-500 text-xs uppercase">
-                    <tr>
-                      <th className="px-5 py-3 text-left">Rank</th>
-                      <th className="px-5 py-3 text-left">Team</th>
-                      <th className="px-5 py-3 text-left">Problem</th>
-                      <th className="px-5 py-3 text-left">MCDA / TOPSIS</th>
-                      <th className="px-5 py-3 text-left">Final Score</th>
-                      <th className="px-5 py-3 text-left w-36">Details</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {rows.map((row) => {
-                      const pct = maxScore > 0 ? (Number(row.total_score || 0) / maxScore) * 100 : 0;
-                      const mcda = mcdaRanking.find((m) => m.team_name === row.team_name);
-                      const isExpanded = expandedTeam === row.team_id;
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="bg-slate-50 text-slate-500 text-xs uppercase">
+                      <tr>
+                        <th className="px-5 py-3 text-left">Rank</th>
+                        <th className="px-5 py-3 text-left">Team</th>
+                        <th className="px-5 py-3 text-left">Problem</th>
+                        <th className="px-5 py-3 text-left">MCDA / TOPSIS</th>
+                        <th className="px-5 py-3 text-left">Final Score</th>
+                        <th className="px-5 py-3 text-left w-36">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {rows.map((row) => {
+                        const pct = maxScore > 0 ? (Number(row.total_score || 0) / maxScore) * 100 : 0;
+                        const mcda = Array.isArray(mcdaRanking)
+                          ? mcdaRanking.find((m) => m.team_name === row.team_name)
+                          : null;
+                        const isExpanded = expandedTeam === row.team_id;
 
-                      return (
-                        <tr
-                          key={`${row.team_id}-${row.problem_id}`}
-                          className={`hover:bg-slate-50 transition-colors ${
-                            row.rank_position <= 3 ? "bg-amber-50/20" : ""
-                          }`}
-                        >
-                          <td className="px-5 py-3.5">
-                            <span className={`font-bold text-lg ${medalColor(row.rank_position)}`}>
-                              {medalIcon(row.rank_position)}
-                            </span>
-                          </td>
-                          <td className="px-5 py-3.5 font-medium text-slate-800">
-                            <div>
-                              <p className="font-semibold text-slate-900">{row.team_name}</p>
-                              <p className="text-[10px] text-slate-400 font-mono">{row.team_id}</p>
-                            </div>
-                          </td>
-                          <td className="px-5 py-3.5 text-xs text-slate-600">
-                            <span className="font-mono bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded text-[11px] mr-1">
-                              {row.problem_id}
-                            </span>
-                            {row.problem_title && (
-                              <span className="text-slate-500 hidden sm:inline">{row.problem_title}</span>
-                            )}
-                          </td>
-                          <td className="px-5 py-3.5 text-xs">
-                            {mcda ? (
-                              <div className="flex flex-col">
-                                <span className="font-semibold text-indigo-700">
-                                  TOPSIS Rank #{mcda.topsis_rank}
-                                </span>
-                                <span className="text-[10px] text-slate-400">
-                                  Closeness: {(Number(mcda.topsis_closeness) * 100).toFixed(1)}%
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="text-slate-400 text-xs">WSM Rank #{row.rank_position}</span>
-                            )}
-                          </td>
-                          <td className="px-5 py-3.5">
-                            <div className="flex items-baseline gap-1">
-                              <span className="font-bold text-base text-indigo-700">
-                                {Number(row.total_score || 0).toFixed(1)}
+                        return (
+                          <tr
+                            key={`${row.team_id}-${row.problem_id}`}
+                            className={`hover:bg-slate-50 transition-colors ${
+                              row.rank_position <= 3 ? "bg-amber-50/20" : ""
+                            }`}
+                          >
+                            <td className="px-5 py-3.5">
+                              <span className={`font-bold text-lg ${medalColor(row.rank_position)}`}>
+                                {medalIcon(row.rank_position)}
                               </span>
-                              <span className="text-slate-400 text-xs font-normal">/100</span>
-                            </div>
-                            <div className="w-24 bg-slate-100 rounded-full h-1.5 mt-1.5">
-                              <div
-                                className={`h-1.5 rounded-full ${
-                                  row.rank_position === 1
-                                    ? "bg-yellow-400"
-                                    : row.rank_position === 2
-                                    ? "bg-slate-400"
-                                    : row.rank_position === 3
-                                    ? "bg-amber-400"
-                                    : "bg-indigo-500"
-                                }`}
-                                style={{ width: `${pct}%` }}
-                              />
-                            </div>
-                          </td>
-                          <td className="px-5 py-3.5">
-                            {row.criteria_summary ? (
-                              <button
-                                onClick={() => setExpandedTeam(isExpanded ? null : row.team_id)}
-                                className="text-xs text-indigo-600 hover:text-indigo-800 font-medium underline"
-                              >
-                                {isExpanded ? "Hide Rubric ▲" : "7 Criteria ▼"}
-                              </button>
-                            ) : (
-                              <span className="text-xs text-slate-400">—</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                            </td>
+                            <td className="px-5 py-3.5 font-medium text-slate-800">
+                              <div>
+                                <p className="font-semibold text-slate-900">{row.team_name}</p>
+                                <p className="text-[10px] text-slate-400 font-mono">{row.team_id}</p>
+                              </div>
+                            </td>
+                            <td className="px-5 py-3.5 text-xs text-slate-600">
+                              <span className="font-mono bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded text-[11px] mr-1">
+                                {row.problem_id}
+                              </span>
+                              {row.problem_title && (
+                                <span className="text-slate-500 hidden sm:inline">{row.problem_title}</span>
+                              )}
+                            </td>
+                            <td className="px-5 py-3.5 text-xs">
+                              {mcda ? (
+                                <div className="flex flex-col">
+                                  <span className="font-semibold text-indigo-700">
+                                    TOPSIS Rank #{mcda.rank}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">
+                                    Closeness: {(Number(mcda.closeness) * 100).toFixed(1)}%
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="text-slate-400 text-xs">WSM Rank #{row.rank_position}</span>
+                              )}
+                            </td>
+                            <td className="px-5 py-3.5">
+                              <div className="flex items-baseline gap-1">
+                                <span className="font-bold text-base text-indigo-700">
+                                  {Number(row.total_score || 0).toFixed(1)}
+                                </span>
+                                <span className="text-slate-400 text-xs font-normal">/100</span>
+                              </div>
+                              <div className="w-24 bg-slate-100 rounded-full h-1.5 mt-1.5">
+                                <div
+                                  className={`h-1.5 rounded-full ${
+                                    row.rank_position === 1
+                                      ? "bg-yellow-400"
+                                      : row.rank_position === 2
+                                      ? "bg-slate-400"
+                                      : row.rank_position === 3
+                                      ? "bg-amber-400"
+                                      : "bg-indigo-500"
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </td>
+                            <td className="px-5 py-3.5">
+                              {row.criteria_summary ? (
+                                <button
+                                  onClick={() => setExpandedTeam(isExpanded ? null : row.team_id)}
+                                  className="text-xs text-indigo-600 hover:text-indigo-800 font-medium underline"
+                                >
+                                  {isExpanded ? "Hide Rubric ▲" : "7 Criteria ▼"}
+                                </button>
+                              ) : (
+                                <span className="text-xs text-slate-400">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
 
-                {/* Expanded criteria breakdown popup/panel if selected */}
+                {/* Expanded criteria breakdown panel */}
                 {expandedTeam && (() => {
                   const targetRow = rows.find((r) => r.team_id === expandedTeam);
                   if (!targetRow || !targetRow.criteria_summary) return null;
@@ -452,7 +506,7 @@ function Leaderboard() {
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         {Object.entries(targetRow.criteria_summary).map(([cid, c]) => (
-                          <div key={cid} className="bg-white border border-slate-200 rounded-lg p-2.5 text-xs shadow-xs">
+                          <div key={cid} className="bg-white border border-slate-200 rounded-lg p-2.5 text-xs">
                             <p className="text-slate-500 text-[11px] truncate font-medium">{c.name || cid}</p>
                             <div className="flex items-center justify-between mt-1">
                               <span className="font-bold text-slate-800">

@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { ROUTES } from "../utils/constants.js";
+import { useAuth } from "../hooks/useAuth.js";
 
 const CRITERIA = [
   { name: "Functional Correctness & Feature Completion", weight: "35%", icon: "⚡", active: true, color: "bg-green-50 border-green-200 text-green-800" },
@@ -21,6 +22,7 @@ const WORKFLOW = [
 ];
 
 function Landing() {
+  const { user } = useAuth();
   return (
     <div className="bg-white">
       {/* Hero */}
@@ -45,10 +47,10 @@ function Landing() {
             View Hackathons
           </Link>
           <Link
-            to={ROUTES.LOGIN}
+            to={user ? ROUTES.DASHBOARD : ROUTES.LOGIN}
             className="border border-slate-300 text-slate-700 px-6 py-3 rounded-lg font-medium hover:bg-slate-50 transition-colors"
           >
-            Get Started →
+            {user ? "Go to Dashboard →" : "Get Started →"}
           </Link>
         </div>
 
@@ -118,8 +120,8 @@ function Landing() {
         <h2 className="text-2xl font-bold">Ready to participate?</h2>
         <p className="mt-2 text-indigo-200">Register, join a team, and submit your project ZIP or GitHub URL today.</p>
         <div className="mt-6 flex justify-center gap-4">
-          <Link to={ROUTES.LOGIN} className="bg-white text-indigo-700 px-6 py-3 rounded-lg font-medium hover:bg-indigo-50 transition-colors">
-            Sign Up / Login
+          <Link to={user ? ROUTES.DASHBOARD : ROUTES.LOGIN} className="bg-white text-indigo-700 px-6 py-3 rounded-lg font-medium hover:bg-indigo-50 transition-colors">
+            {user ? "Open Dashboard" : "Sign Up / Login"}
           </Link>
           <Link to={ROUTES.LEADERBOARD} className="border border-indigo-400 text-white px-6 py-3 rounded-lg font-medium hover:bg-indigo-700 transition-colors">
             View Leaderboard

@@ -327,7 +327,42 @@ def test_cpp_evaluator_evaluates_exact_artifact(temp_dir, valid_project_zip):
 # 9. END-TO-END EVALUATION LIFECYCLE JOB WITH DATABASE INTEGRATION
 # ─────────────────────────────────────────────────────────────────────────────
 
-def test_full_lifecycle_evaluation_job(temp_dir, valid_project_zip):
+@pytest.fixture
+def lifecycle_db_ids():
+    """Ensure isolated foreign-key records exist for lifecycle DB integration tests."""
+    from app.database import execute
+
+    execute(
+        """INSERT INTO users (user_id, email, password_hash, name, role)
+           VALUES (9901, 'lifecycle_org@test.com', 'dummy_hash', 'Lifecycle Org', 'ORGANIZER'),
+                  (9902, 'lifecycle_stu@test.com', 'dummy_hash', 'Lifecycle Stu', 'PARTICIPANT')
+           ON DUPLICATE KEY UPDATE name=VALUES(name)"""
+    )
+    execute(
+        """INSERT INTO hackathons (id, contest_id, name, organizer_id, status, start_date, end_date, registration_deadline, created_at)
+           VALUES (9901, 'HACK-LIFE-9901', 'Lifecycle Test Hackathon', 9901, 'PUBLISHED', NOW(), DATE_ADD(NOW(), INTERVAL 7 DAY), DATE_ADD(NOW(), INTERVAL 2 DAY), NOW())
+           ON DUPLICATE KEY UPDATE name=VALUES(name)"""
+    )
+    execute(
+        """INSERT INTO problem_statements (id, hackathon_id, problem_id, title, description)
+           VALUES (9901, 9901, 'PROB-LIFE-9901', 'Lifecycle Problem', 'Test problem.')
+           ON DUPLICATE KEY UPDATE title=VALUES(title)"""
+    )
+    execute(
+        """INSERT INTO workflow_teams (id, hackathon_id, team_id, team_name, created_by)
+           VALUES (9901, 9901, 'TEAM-LIFE-9901', 'Lifecycle Team', 9902)
+           ON DUPLICATE KEY UPDATE team_name=VALUES(team_name)"""
+    )
+
+    yield {"hackathon_id": 9901, "problem_id": 9901, "team_id": 9901, "user_id": 9902}
+
+    execute("DELETE FROM workflow_teams WHERE id = 9901")
+    execute("DELETE FROM problem_statements WHERE id = 9901")
+    execute("DELETE FROM hackathons WHERE id = 9901")
+    execute("DELETE FROM users WHERE user_id IN (9901, 9902)")
+
+
+def test_full_lifecycle_evaluation_job(temp_dir, valid_project_zip, lifecycle_db_ids):
     """
     Verify complete evaluation lifecycle execution:
     QUEUED -> PREPARING_ARTIFACT -> RUNNING_CHECKS -> AGGREGATING_RESULTS -> COMPLETED.
@@ -341,8 +376,15 @@ def test_full_lifecycle_evaluation_job(temp_dir, valid_project_zip):
     created = execute(
         """INSERT INTO workflow_submissions
            (submission_id, hackathon_id, problem_statement_id, team_id, submitted_by, file_name, file_path, submission_status, submitted_at, updated_at)
-           VALUES (:submission_id, 3, 9, 3, 3, 'test.zip', :file_path, 'QUEUED', NOW(), NOW())""",
-        {"submission_id": sub_code, "file_path": str(valid_project_zip)}
+           VALUES (:submission_id, :hid, :pid, :tid, :uid, 'test.zip', :file_path, 'QUEUED', NOW(), NOW())""",
+        {
+            "submission_id": sub_code,
+            "hid": lifecycle_db_ids["hackathon_id"],
+            "pid": lifecycle_db_ids["problem_id"],
+            "tid": lifecycle_db_ids["team_id"],
+            "uid": lifecycle_db_ids["user_id"],
+            "file_path": str(valid_project_zip),
+        },
     )
     db_id = created["lastrowid"]
 
@@ -376,7 +418,7 @@ def test_full_lifecycle_evaluation_job(temp_dir, valid_project_zip):
         execute("DELETE FROM workflow_submissions WHERE id = :id", {"id": db_id})
 
 
-def test_missing_artifact_lifecycle_job_fails_safely(temp_dir):
+def test_missing_artifact_lifecycle_job_fails_safely(temp_dir, lifecycle_db_ids):
     """
     Verify that when an artifact is missing, the job cleanly transitions to FAILED
     with a descriptive error message and never crashes or falls back to local files.
@@ -389,8 +431,15 @@ def test_missing_artifact_lifecycle_job_fails_safely(temp_dir):
     created = execute(
         """INSERT INTO workflow_submissions
            (submission_id, hackathon_id, problem_statement_id, team_id, submitted_by, file_name, file_path, submission_status, submitted_at, updated_at)
-           VALUES (:submission_id, 3, 9, 3, 3, 'non_existent.zip', :file_path, 'QUEUED', NOW(), NOW())""",
-        {"submission_id": sub_code, "file_path": str(missing_path)}
+           VALUES (:submission_id, :hid, :pid, :tid, :uid, 'non_existent.zip', :file_path, 'QUEUED', NOW(), NOW())""",
+        {
+            "submission_id": sub_code,
+            "hid": lifecycle_db_ids["hackathon_id"],
+            "pid": lifecycle_db_ids["problem_id"],
+            "tid": lifecycle_db_ids["team_id"],
+            "uid": lifecycle_db_ids["user_id"],
+            "file_path": str(missing_path),
+        },
     )
     db_id = created["lastrowid"]
 
@@ -407,3 +456,17 @@ def test_missing_artifact_lifecycle_job_fails_safely(temp_dir):
     finally:
         execute("DELETE FROM workflow_evaluations WHERE submission_id = :id", {"id": db_id})
         execute("DELETE FROM workflow_submissions WHERE id = :id", {"id": db_id})
+
+
+def test_combined_total_score_never_exceeds_100():
+    """Verify auto + manual judge scores stay strictly within [0, 100]."""
+    from app.evaluation_queue import compute_combined_total_score
+
+    # Auto-only preserves exact 0-100 engine score
+    assert compute_combined_total_score(88.5, [None, None, None, None, None]) == 88.5
+    # Manual-only sums 5x20 = 100 max
+    assert compute_combined_total_score(None, [17.6, 17.6, 17.6, 17.6, 17.6]) == 88.0
+    # Both auto (32.5) and manual (86.0) blend 50/50 -> 59.25 (never 118.5!)
+    assert compute_combined_total_score(32.5, [17, 16, 18, 19, 16]) == 59.25
+    # Max inputs cap cleanly at 100.0
+    assert compute_combined_total_score(100.0, [20, 20, 20, 20, 20]) == 100.0

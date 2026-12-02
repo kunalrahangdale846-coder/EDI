@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams, Link } from "react-router-dom";
 import { api } from "../../services/api.js";
 import { useAuth } from "../../hooks/useAuth.js";
-import { ROUTES } from "../../utils/constants.js";
+import { ROLES, ROUTES } from "../../utils/constants.js";
 
 function HackathonDetails() {
   const { id } = useParams();
@@ -16,6 +16,14 @@ function HackathonDetails() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
+  // Organizer inline actions
+  const [publishingHackathon, setPublishingHackathon] = useState(false);
+  const [showAddProblem, setShowAddProblem] = useState(false);
+  const [newProblem, setNewProblem] = useState({ title: "", domain: "", description: "", requirements: "" });
+  const [savingProblem, setSavingProblem] = useState(false);
+  const [orgActionMsg, setOrgActionMsg] = useState("");
+  const [orgActionErr, setOrgActionErr] = useState("");
+
   // Leaderboard publication state
   const [leaderboardStatus, setLeaderboardStatus] = useState(null);
   const [lbLoading, setLbLoading] = useState(false);
@@ -23,28 +31,32 @@ function HackathonDetails() {
   const [lbActionSuccess, setLbActionSuccess] = useState("");
   const [confirmModal, setConfirmModal] = useState(null); // 'publish' | 'unpublish' | null
 
+  const isOrganizerRole = user?.role === ROLES.ORGANIZER || user?.rawRole === "ORGANIZER";
   const isOwnerOrganizer = Boolean(
-    (user?.role === "organizer" || user?.rawRole === "ORGANIZER") &&
+    isOrganizerRole &&
     hackathon?.organizer_id &&
     Number(hackathon.organizer_id) === Number(user?.user_id || user?.id)
   );
 
-  const fetchLeaderboardStatus = async (hackathonId) => {
+  const fetchLeaderboardStatus = useCallback(async (hackathonId) => {
     try {
       const status = await api.getLeaderboardStatus(hackathonId || id);
       setLeaderboardStatus(status);
     } catch {
-      // Not owner or error
       setLeaderboardStatus(null);
     }
-  };
+  }, [id]);
 
   useEffect(() => {
+    const fetchStudentData = user && !isOrganizerRole
+      ? api.getStudentHackathons().catch(() => [])
+      : Promise.resolve([]);
+
     Promise.all([
       api.getHackathon(id),
       api.getProblemStatements(id).catch(() => []),
       api.getHackathonTeams(id).catch(() => []),
-      api.getStudentHackathons().catch(() => []),
+      fetchStudentData,
     ])
       .then(async ([nextHackathon, nextProblems, nextTeams, nextParts]) => {
         setHackathon(nextHackathon);
@@ -58,9 +70,8 @@ function HackathonDetails() {
           // Profile may not be available
         }
 
-        // If user is organizer, fetch leaderboard status
         const isOwner = Boolean(
-          (user?.role === "organizer" || user?.rawRole === "ORGANIZER") &&
+          isOrganizerRole &&
           nextHackathon?.organizer_id &&
           Number(nextHackathon.organizer_id) === Number(user?.user_id || user?.id)
         );
@@ -70,7 +81,42 @@ function HackathonDetails() {
       })
       .catch((requestError) => setError(requestError.message))
       .finally(() => setLoading(false));
-  }, [id, user?.user_id, user?.id, user?.role, user?.rawRole]);
+  }, [id, user, isOrganizerRole, fetchLeaderboardStatus]);
+
+  const handlePublishHackathon = async () => {
+    setPublishingHackathon(true);
+    setOrgActionErr("");
+    setOrgActionMsg("");
+    try {
+      await api.publishHackathon(id);
+      setHackathon((prev) => ({ ...prev, status: "PUBLISHED" }));
+      setOrgActionMsg("Hackathon published! Students can now discover and register for it.");
+      await fetchLeaderboardStatus(id);
+    } catch (err) {
+      setOrgActionErr(err.message || "Failed to publish hackathon.");
+    } finally {
+      setPublishingHackathon(false);
+    }
+  };
+
+  const handleAddProblem = async (e) => {
+    e.preventDefault();
+    setSavingProblem(true);
+    setOrgActionErr("");
+    setOrgActionMsg("");
+    try {
+      const created = await api.createProblemStatement(id, newProblem);
+      const freshProblems = await api.getProblemStatements(id);
+      setProblems(freshProblems || []);
+      setNewProblem({ title: "", domain: "", description: "", requirements: "" });
+      setShowAddProblem(false);
+      setOrgActionMsg(`Problem statement "${created.title}" (${created.problem_id}) added.`);
+    } catch (err) {
+      setOrgActionErr(err.message || "Failed to add problem statement.");
+    } finally {
+      setSavingProblem(false);
+    }
+  };
 
   const handlePublishLeaderboard = async () => {
     setLbLoading(true);
@@ -116,6 +162,7 @@ function HackathonDetails() {
 
   const currentParticipation = participations.find((p) => String(p.id) === String(id));
   const isRegistered = Boolean(currentParticipation);
+  const readyToSubmit = Boolean(currentParticipation?.team_name && currentParticipation?.problem_title);
 
   if (error) {
     return (
@@ -150,10 +197,23 @@ function HackathonDetails() {
           ← All Hackathons
         </button>
 
+        {orgActionMsg && (
+          <div className="mb-6 bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl text-xs flex items-center justify-between">
+            <span>✓ {orgActionMsg}</span>
+            <button onClick={() => setOrgActionMsg("")} className="font-bold hover:underline">×</button>
+          </div>
+        )}
+        {orgActionErr && (
+          <div className="mb-6 bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-xl text-xs flex items-center justify-between">
+            <span>⚠️ {orgActionErr}</span>
+            <button onClick={() => setOrgActionErr("")} className="font-bold hover:underline">×</button>
+          </div>
+        )}
+
         {/* Hero Card */}
         <div className="bg-white border border-slate-200 rounded-2xl p-8 shadow-sm mb-8">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="max-w-2xl">
+          <div className="flex flex-wrap items-start justify-between gap-6">
+            <div className="max-w-2xl flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-semibold bg-indigo-50 text-indigo-700 px-3 py-1 rounded-full uppercase tracking-wider">
                   {hackathon.mode || "ONLINE"}
@@ -181,49 +241,100 @@ function HackathonDetails() {
 
               {organizer && (
                 <p className="text-xs text-slate-500 mt-4">
-                  Organized by <strong className="text-slate-700">{organizer.name}</strong>
+                  Organized by{" "}
+                  <Link to={`/organizers/${hackathon.organizer_id}`} className="font-semibold text-indigo-600 hover:underline">
+                    {organizer.name}
+                  </Link>
                   {organizer.college && ` (${organizer.college})`}
                 </p>
               )}
             </div>
 
             {/* Action Card */}
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 min-w-[250px] text-center">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 min-w-[260px] text-center">
               {isOwnerOrganizer ? (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   <span className="bg-indigo-100 text-indigo-800 text-xs font-semibold px-3 py-1.5 rounded-full inline-block">
                     👑 Organizer Controls
                   </span>
-                  <p className="text-xs text-slate-500">You are the creator of this hackathon.</p>
+                  <p className="text-xs text-slate-500">You manage this hackathon.</p>
+                  {hackathon.status === "DRAFT" && (
+                    <button
+                      type="button"
+                      onClick={handlePublishHackathon}
+                      disabled={publishingHackathon}
+                      className="block w-full bg-emerald-600 text-white py-2.5 px-4 rounded-xl text-sm font-semibold hover:bg-emerald-700 transition-colors shadow-sm disabled:opacity-50"
+                    >
+                      {publishingHackathon ? "Publishing..." : "🚀 Publish Hackathon"}
+                    </button>
+                  )}
                   <Link
-                    to={ROUTES.EVALUATION_SECTION}
+                    to={`${ROUTES.EVALUATION_SECTION}?hackathon_id=${id}`}
                     className="block w-full bg-indigo-600 text-white py-2.5 px-4 rounded-xl text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm"
                   >
                     Evaluate Submissions →
                   </Link>
                   <Link
-                    to={ROUTES.LEADERBOARD}
+                    to={`${ROUTES.LEADERBOARD}?contest_id=${encodeURIComponent(hackathon.contest_id)}`}
+                    className="block w-full bg-white border border-slate-200 text-slate-700 py-2.5 px-4 rounded-xl text-sm font-semibold hover:bg-slate-100 transition-colors"
+                  >
+                    View Leaderboard →
+                  </Link>
+                </div>
+              ) : isOrganizerRole ? (
+                <div className="space-y-2.5">
+                  <span className="bg-slate-200 text-slate-700 text-xs font-semibold px-3 py-1.5 rounded-full inline-block">
+                    Organizer Preview
+                  </span>
+                  <p className="text-xs text-slate-500">Switch to a student account to register or submit.</p>
+                  <Link
+                    to={`${ROUTES.LEADERBOARD}?contest_id=${encodeURIComponent(hackathon.contest_id)}`}
                     className="block w-full bg-white border border-slate-200 text-slate-700 py-2.5 px-4 rounded-xl text-sm font-semibold hover:bg-slate-100 transition-colors"
                   >
                     View Leaderboard →
                   </Link>
                 </div>
               ) : isRegistered ? (
-                <div>
-                  <span className="bg-green-100 text-green-700 text-xs font-semibold px-3 py-1.5 rounded-full inline-block mb-3">
+                <div className="space-y-2.5">
+                  <span className="bg-green-100 text-green-700 text-xs font-semibold px-3 py-1.5 rounded-full inline-block">
                     ✓ You're Registered
                   </span>
                   {currentParticipation.team_name && (
-                    <p className="text-xs text-slate-600 mb-3">
+                    <p className="text-xs text-slate-600">
                       Team: <strong>{currentParticipation.team_name}</strong>
                     </p>
                   )}
-                  <Link
-                    to={`/hackathons/${id}/register`}
-                    className="block w-full bg-indigo-600 text-white py-2.5 px-4 rounded-xl text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm"
-                  >
-                    Manage Team &amp; Setup →
-                  </Link>
+                  {readyToSubmit ? (
+                    <Link
+                      to={ROUTES.SUBMIT_PROJECT}
+                      className="block w-full bg-indigo-600 text-white py-2.5 px-4 rounded-xl text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm"
+                    >
+                      {currentParticipation.submission_status ? "📤 Re-submit Project →" : "📤 Submit Project →"}
+                    </Link>
+                  ) : (
+                    <Link
+                      to={`/hackathons/${id}/register`}
+                      className="block w-full bg-indigo-600 text-white py-2.5 px-4 rounded-xl text-sm font-semibold hover:bg-indigo-700 transition-colors shadow-sm"
+                    >
+                      Complete Team &amp; Problem Setup →
+                    </Link>
+                  )}
+                  {currentParticipation.latest_submission_id && (
+                    <Link
+                      to={`${ROUTES.EVALUATION_REPORT}?id=${currentParticipation.latest_submission_id}`}
+                      className="block w-full bg-white border border-indigo-200 text-indigo-700 py-2 px-4 rounded-xl text-xs font-semibold hover:bg-indigo-50 transition-colors"
+                    >
+                      📊 View Evaluation Report →
+                    </Link>
+                  )}
+                  {readyToSubmit && (
+                    <Link
+                      to={`/hackathons/${id}/register`}
+                      className="block text-xs text-slate-500 hover:text-indigo-600 underline pt-1"
+                    >
+                      View Team &amp; Problem Details
+                    </Link>
+                  )}
                 </div>
               ) : (
                 <div>
@@ -245,7 +356,7 @@ function HackathonDetails() {
           <div className="bg-white border border-indigo-100 rounded-2xl p-6 shadow-sm mb-8 ring-1 ring-indigo-50">
             <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xl">🏆</span>
                   <h2 className="text-lg font-bold text-slate-900">Leaderboard Publication &amp; Management</h2>
                   {leaderboardStatus?.leaderboard_published ? (
@@ -263,7 +374,6 @@ function HackathonDetails() {
                 </p>
               </div>
 
-              {/* Status Action Buttons */}
               <div className="flex items-center gap-3">
                 {leaderboardStatus?.leaderboard_published ? (
                   <button
@@ -283,7 +393,7 @@ function HackathonDetails() {
                   </button>
                 )}
                 <Link
-                  to={ROUTES.LEADERBOARD}
+                  to={`${ROUTES.LEADERBOARD}?contest_id=${encodeURIComponent(hackathon.contest_id)}`}
                   className="px-3.5 py-2 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-xl text-xs font-medium transition-colors"
                 >
                   👁️ {leaderboardStatus?.leaderboard_published ? "View Public Board" : "Preview Draft Board"}
@@ -291,7 +401,6 @@ function HackathonDetails() {
               </div>
             </div>
 
-            {/* Alerts */}
             {lbActionSuccess && (
               <div className="mt-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center justify-between">
                 <span>✓ {lbActionSuccess}</span>
@@ -305,7 +414,6 @@ function HackathonDetails() {
               </div>
             )}
 
-            {/* Blockers alert */}
             {!leaderboardStatus?.leaderboard_published && leaderboardStatus?.publish_blockers?.length > 0 && (
               <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
                 <p className="font-semibold mb-1">Cannot publish leaderboard yet:</p>
@@ -317,7 +425,6 @@ function HackathonDetails() {
               </div>
             )}
 
-            {/* Metrics cards */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-center">
                 <p className="text-xs text-slate-500 font-medium">Total Submissions</p>
@@ -345,7 +452,6 @@ function HackathonDetails() {
               </div>
             </div>
 
-            {/* Explanatory footer */}
             <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between text-xs text-slate-400 gap-2">
               <div>
                 {leaderboardStatus?.leaderboard_published ? (
@@ -361,8 +467,8 @@ function HackathonDetails() {
                   </span>
                 )}
               </div>
-              <Link to={ROUTES.EVALUATION_SECTION} className="text-indigo-600 hover:underline font-medium">
-                Go to Evaluation Panel to score more teams →
+              <Link to={`${ROUTES.EVALUATION_SECTION}?hackathon_id=${id}`} className="text-indigo-600 hover:underline font-medium">
+                Go to Evaluation Panel to review teams →
               </Link>
             </div>
           </div>
@@ -423,7 +529,7 @@ function HackathonDetails() {
               {new Date(hackathon.registration_deadline).toLocaleDateString()}
             </p>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              {new Date(hackathon.registration_deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              {new Date(hackathon.registration_deadline).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
             </p>
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
@@ -432,7 +538,7 @@ function HackathonDetails() {
               {new Date(hackathon.start_date).toLocaleDateString()}
             </p>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              {new Date(hackathon.start_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              {new Date(hackathon.start_date).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
             </p>
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
@@ -441,7 +547,7 @@ function HackathonDetails() {
               {new Date(hackathon.end_date).toLocaleDateString()}
             </p>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              {new Date(hackathon.end_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              {new Date(hackathon.end_date).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
             </p>
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
@@ -453,15 +559,67 @@ function HackathonDetails() {
 
         {/* Problem Statements */}
         <div className="mb-8">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <h2 className="text-xl font-bold text-slate-900">Problem Statements ({problems.length})</h2>
-            <Link
-              to={`/hackathons/${id}/register`}
-              className="text-xs text-indigo-600 hover:underline font-medium"
-            >
-              Select a Problem for Your Team →
-            </Link>
+            {isOwnerOrganizer ? (
+              <button
+                type="button"
+                onClick={() => setShowAddProblem(!showAddProblem)}
+                className="text-xs bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-1.5 rounded-lg font-semibold hover:bg-indigo-100 transition-colors"
+              >
+                {showAddProblem ? "Cancel" : "+ Add Problem Statement"}
+              </button>
+            ) : !isOrganizerRole ? (
+              <Link
+                to={`/hackathons/${id}/register`}
+                className="text-xs text-indigo-600 hover:underline font-medium"
+              >
+                Select a Problem for Your Team →
+              </Link>
+            ) : null}
           </div>
+
+          {isOwnerOrganizer && showAddProblem && (
+            <form onSubmit={handleAddProblem} className="bg-white border border-indigo-200 rounded-xl p-5 shadow-sm mb-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-800">Add New Problem Statement</h3>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <input
+                  required
+                  placeholder="Problem Title"
+                  value={newProblem.title}
+                  onChange={(e) => setNewProblem({ ...newProblem, title: e.target.value })}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                />
+                <input
+                  required
+                  placeholder="Domain (e.g. AI / FinTech / Sustainability)"
+                  value={newProblem.domain}
+                  onChange={(e) => setNewProblem({ ...newProblem, domain: e.target.value })}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                />
+              </div>
+              <textarea
+                required
+                placeholder="Problem description..."
+                value={newProblem.description}
+                onChange={(e) => setNewProblem({ ...newProblem, description: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm min-h-20 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              />
+              <input
+                placeholder="Requirements (optional)"
+                value={newProblem.requirements}
+                onChange={(e) => setNewProblem({ ...newProblem, requirements: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              />
+              <button
+                type="submit"
+                disabled={savingProblem}
+                className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {savingProblem ? "Adding..." : "Save Problem Statement"}
+              </button>
+            </form>
+          )}
 
           {problems.length === 0 ? (
             <div className="bg-white border border-dashed border-slate-300 rounded-xl p-10 text-center text-slate-400 text-sm">
@@ -498,17 +656,19 @@ function HackathonDetails() {
         <div className="mb-8">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-xl font-bold text-slate-900">Participating Teams ({teams.length})</h2>
-            <Link
-              to={`/hackathons/${id}/register`}
-              className="text-xs text-indigo-600 hover:underline font-medium"
-            >
-              + Create or Join a Team
-            </Link>
+            {!isOrganizerRole && (
+              <Link
+                to={`/hackathons/${id}/register`}
+                className="text-xs text-indigo-600 hover:underline font-medium"
+              >
+                + Create or Join a Team
+              </Link>
+            )}
           </div>
 
           {teams.length === 0 ? (
             <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center text-slate-400 text-sm">
-              No teams created yet. Register now and create the first team!
+              No teams created yet.
             </div>
           ) : (
             <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-4">
